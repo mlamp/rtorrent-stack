@@ -1,0 +1,77 @@
+# PRODUCTION DROP-IN, AddressSanitizer build — for a TEMPORARY debug run on the
+# live large instance to capture the real heap-error stack behind the rtorrent-main
+# GPF (the inert sandbox can't reproduce it; it needs real torrent activity).
+#
+# Identical to Dockerfile (same v0.16.13 source, same EPOLLHUP patch, same prod
+# rtorrent.rc, same entrypoint, same nonroot uid 65532) EXCEPT: built -O0 -g3
+# -fsanitize=address and kept on debian (NOT distroless) so the ASan runtime
+# resolves. ASan reports go to stderr -> `docker logs`.
+#
+# RUN IT LIKE PRODUCTION: swap only the image tag in the large instance's compose
+# service, KEEP all existing mounts (session/downloads/run socket + your rtorrent.rc
+# with session.use_lock=no), and RAISE the memory limit (~3x; ASan shadow memory).
+#
+#   docker build -t rtorrent:asan-prod -f Dockerfile.asan .
+ARG DEBIAN_VERSION=13
+ARG LIBTORRENT_VERSION=v0.16.13
+ARG RTORRENT_VERSION=v0.16.13
+
+FROM debian:${DEBIAN_VERSION}-slim AS build
+ARG LIBTORRENT_VERSION
+ARG RTORRENT_VERSION
+ARG CXXFLAGS="-O0 -g3 -fno-omit-frame-pointer -fsanitize=address"
+ARG LDFLAGS="-fsanitize=address"
+ENV DEBIAN_FRONTEND=noninteractive \
+    PKG_CONFIG=/usr/bin/pkg-config \
+    PKG_CONFIG_PATH=/usr/local/lib/pkgconfig \
+    LD_LIBRARY_PATH=/usr/local/lib
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential autoconf automake libtool pkg-config git ca-certificates \
+      libssl-dev libcurl4-openssl-dev libc-ares-dev zlib1g-dev \
+      libasan8 \
+ && rm -rf /var/lib/apt/lists/*
+
+# libtorrent + EPOLLHUP patch + tracker-id self-deadlock patch, instrumented
+COPY libtorrent-scgi-epollhup-busyloop.patch /tmp/scgi-hup.patch
+COPY libtorrent-tracker-id-selfdeadlock.patch /tmp/tracker-id.patch
+WORKDIR /src/libtorrent
+RUN git init -q . \
+ && git remote add origin https://github.com/rakshasa/libtorrent.git \
+ && git fetch -q --depth 1 origin "${LIBTORRENT_VERSION}" \
+ && git checkout -q FETCH_HEAD \
+ && git apply -p1 /tmp/scgi-hup.patch \
+ && git apply -p1 /tmp/tracker-id.patch \
+ && autoreconf -vfi \
+ && ./configure --enable-aligned \
+ && make -j"$(nproc)" CXXFLAGS="${CXXFLAGS}" LDFLAGS="${LDFLAGS}" \
+ && make install && ldconfig
+
+# rtorrent, instrumented. The no-crash-handlers patch stops rtorrent installing its
+# own SIGSEGV/SIGBUS/SIGILL/SIGFPE handlers, so AddressSanitizer's handler wins and
+# prints the symbolized heap report (freed-by / allocated-by). ASAN BUILD ONLY.
+COPY rtorrent-asan-no-crash-handlers.patch /tmp/rtorrent-asan.patch
+WORKDIR /src/rtorrent
+RUN git init -q . \
+ && git remote add origin https://github.com/rakshasa/rtorrent.git \
+ && git fetch -q --depth 1 origin "${RTORRENT_VERSION}" \
+ && git checkout -q FETCH_HEAD \
+ && git apply -p1 /tmp/rtorrent-asan.patch \
+ && autoreconf -vfi \
+ && ./configure --with-xmlrpc-tinyxml2 --without-ncurses \
+ && make -j"$(nproc)" CXXFLAGS="${CXXFLAGS}" LDFLAGS="${LDFLAGS}" \
+ && make install && ldconfig \
+ && install -d -o 65532 -g 65532 /run/rtorrent /session /downloads
+
+COPY rtorrent.rc /etc/rtorrent/rtorrent.rc
+# Report to a FILE on a mounted volume, NOT stderr: rtorrent in daemon mode (-n)
+# closes its stderr, so any ASan report written to fd 2 is dropped (docker logs
+# stays empty). log_path=/session/asan -> /session/asan.<pid> on the mounted
+# session volume, readable host-side after a crash. Leaks off; UBSan not enabled
+# (libtorrent has a benign startup UB that would abort).
+ENV ASAN_OPTIONS=abort_on_error=1:halt_on_error=1:detect_leaks=0:detect_stack_use_after_return=1:strict_string_checks=1:log_path=/session/asan \
+    LD_LIBRARY_PATH=/usr/local/lib HOME=/session
+USER 65532
+VOLUME ["/session", "/downloads", "/run/rtorrent"]
+EXPOSE 6881 6881/udp
+ENTRYPOINT ["/usr/local/bin/rtorrent", "-n", "-o", "import=/etc/rtorrent/rtorrent.rc"]

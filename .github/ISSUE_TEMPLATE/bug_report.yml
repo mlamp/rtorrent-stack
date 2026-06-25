@@ -1,0 +1,34 @@
+name: Bug report
+description: A problem with the rtorrent daemon image
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, what actually happened.
+    validations:
+      required: true
+  - type: input
+    id: image-tag
+    attributes:
+      label: Image tag / digest
+      placeholder: "ghcr.io/mlamp/rtorrent:0.16.13 (sha256:…)"
+    validations:
+      required: true
+  - type: input
+    id: arch
+    attributes:
+      label: Architecture
+      placeholder: "amd64 / arm64"
+  - type: textarea
+    id: run
+    attributes:
+      label: How you run it
+      description: docker run / compose snippet and any custom rtorrent.rc (REDACT secrets).
+      render: yaml
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      render: shell

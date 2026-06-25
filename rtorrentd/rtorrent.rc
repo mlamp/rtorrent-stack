@@ -1,0 +1,41 @@
+# Clean headless rtorrent daemon config — rtorrent-webui / *arr sidecar.
+# Override by mounting your own file at /etc/rtorrent/rtorrent.rc.
+
+# Headless: no controlling TTY / ncurses (the binary is built --without-ncurses anyway).
+system.daemon.set = true
+
+# Paths — these are container VOLUMEs; mount host dirs or named volumes over them.
+session.path.set      = /session/
+directory.default.set = /downloads/
+
+# ── RPC over SCGI ────────────────────────────────────────────────────────────
+# Unix socket shared with the rtorrent-webui sidecar (and *arr via the webui /RPC2
+# proxy). For a TCP transport instead, comment this and use the open_port line.
+network.scgi.open_local = /run/rtorrent/scgi.socket
+# network.scgi.open_port = 0.0.0.0:5000
+
+# Socket access: the rtorrent-webui sidecar runs as the SAME distroless nonroot uid
+# (65532) as this image, so it connects to this owner-owned socket directly — no chmod
+# needed (and a distroless image has no shell/chmod to run one anyway). To expose RPC to
+# a DIFFERENT uid, use the TCP transport above (network.scgi.open_port) instead.
+
+# Accept large XML-RPC bodies — e.g. *arr adding a torrent via load.raw_start with a
+# base64 .torrent (up to ~64 MiB). rtorrent's default limit is far smaller.
+network.xmlrpc.size_limit.set = 67108864
+
+# ── networking ───────────────────────────────────────────────────────────────
+# Single fixed peer port so it matches the image's EXPOSE 6881 and the documented
+# `-p 6881:6881` mapping. Widen this (e.g. 6881-6889) only if you also publish the range.
+network.port_range.set  = 6881-6881
+network.port_random.set = no
+protocol.encryption.set = allow_incoming,try_outgoing,enable_retry
+
+# DHT / PEX — on by default for public swarms. For a private / *arr-only tracker
+# setup, set: dht.mode.set = disable | protocol.pex.set = no | trackers.use_udp.set = no
+dht.mode.set         = auto
+protocol.pex.set     = yes
+trackers.use_udp.set = yes
+
+# Sane defaults.
+pieces.hash.on_completion.set = no
+session.use_lock.set          = yes

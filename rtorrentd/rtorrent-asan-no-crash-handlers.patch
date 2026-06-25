@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Derived from rakshasa/rtorrent @ v0.16.13
+# This patch is a derivative work of GPL-licensed sources; see ../LICENSE.
+
+diff --git a/src/main.cc b/src/main.cc
+index bd49033..95f23bf 100644
+--- a/src/main.cc
++++ b/src/main.cc
+@@ -114,9 +114,12 @@ main(int argc, char** argv) {
+ 
+     // All signal handlers must restore errno if they return.
+     SignalHandler::set_ignore(SIGPIPE);
+-    SignalHandler::set_handler(SIGSEGV,  std::bind(&do_panic, SIGSEGV));
+-    SignalHandler::set_handler(SIGILL,   std::bind(&do_panic, SIGILL));
+-    SignalHandler::set_handler(SIGFPE,   std::bind(&do_panic, SIGFPE));
++    // ASAN BUILD ONLY: do not install rtorrent's fatal-signal handlers, so
++    // AddressSanitizer's own handler wins and prints the symbolized heap report
++    // (with freed-by / allocated-by stacks) instead of rtorrent's useless dump.
++    // SignalHandler::set_handler(SIGSEGV,  std::bind(&do_panic, SIGSEGV));
++    // SignalHandler::set_handler(SIGILL,   std::bind(&do_panic, SIGILL));
++    // SignalHandler::set_handler(SIGFPE,   std::bind(&do_panic, SIGFPE));
+ 
+     // Limited list of commands with the following format:
+     //
+@@ -139,7 +142,8 @@ main(int argc, char** argv) {
+     SignalHandler::set_handler(SIGTERM,  std::bind(&Control::receive_quick_shutdown, control));
+     SignalHandler::set_handler(SIGWINCH, std::bind(&display::Manager::force_redraw, control->display()));
+ 
+-    SignalHandler::set_sigaction_handler(SIGBUS, &handle_sigbus);
++    // ASAN BUILD ONLY: let AddressSanitizer handle SIGBUS too.
++    // SignalHandler::set_sigaction_handler(SIGBUS, &handle_sigbus);
+ 
+     torrent::log_add_group_output(torrent::LOG_NOTICE,    "important");
+     torrent::log_add_group_output(torrent::LOG_DHT_ERROR, "important");

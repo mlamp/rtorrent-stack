@@ -1,0 +1,21 @@
+# Production drop-in: the exact image r2d2 runs, with ONLY the rtorrent binary
+# replaced by the EPIPE-fixed build. Everything else (nginx, ruTorrent, s6,
+# libtorrent.so.40, all configs) is byte-identical to upstream, so this is a
+# zero-config swap: change the image tag in compose and redeploy.
+#
+#   docker build -t rtorrent-rutorrent:fixed -f build/Dockerfile.prod build
+#
+# The patched binary is ABI-compatible: it is the same rtorrent v0.16.10 source
+# (one-line change) built on the same Alpine 3.22/musl toolchain, linking the
+# same libtorrent.so.40 already present in the base image.
+ARG BASE=crazymax/rtorrent-rutorrent:5.3.1-0.16.10
+
+# Reuse the already-built, already-validated patched binary.
+FROM rtorrent-scgi:fixed AS patched
+
+FROM ${BASE}
+COPY --from=patched /usr/local/bin/rtorrent /usr/local/bin/rtorrent
+# Marker so you can confirm which binary is in a running container:
+#   docker exec <ctr> cat /etc/rtorrent-scgi-epipe-fix
+RUN printf 'rtorrent v0.16.10 + SCGI EPIPE busy-loop fix (mlamp/rtorrent@fix/scgi-epipe-busyloop, upstream 49625ab5e)\n' \
+      > /etc/rtorrent-scgi-epipe-fix

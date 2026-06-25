@@ -1,0 +1,21 @@
+# Minimal headless rtorrent config for the SCGI EPIPE busy-loop test.
+# No real torrents are needed: the bug lives entirely in the SCGI write path,
+# which the harness exercises directly over the unix socket below.
+
+# Run without a controlling TTY / ncurses (skips Canvas init).
+system.daemon.set = true
+
+# Keep everything inside the container's tmpfs.
+session.path.set = /tmp/rt/session/
+directory.default.set = /tmp/rt/dl/
+
+# Quiet the network down so the scgi thread is the only thing that can spin.
+dht.mode.set = disable
+protocol.pex.set = no
+trackers.use_udp.set = no
+network.port_range.set = 6890-6890
+network.port_random.set = no
+
+# The unix SCGI socket the harness talks to (same transport as production:
+# nginx -> unix:/var/run/rtorrent/scgi.socket -> rtorrent).
+network.scgi.open_local = /tmp/rpc.sock

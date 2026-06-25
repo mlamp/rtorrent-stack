@@ -1,0 +1,5 @@
+# Normalize line endings; keep patches byte-exact so `git apply` never sees CRLF.
+* text=auto eol=lf
+*.patch -text
+*.png binary
+*.mmdb binary

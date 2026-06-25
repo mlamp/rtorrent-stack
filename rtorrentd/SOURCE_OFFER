@@ -1,0 +1,28 @@
+WRITTEN OFFER FOR CORRESPONDING SOURCE (GPLv2 section 3)
+=======================================================
+
+This image (ghcr.io/mlamp/rtorrent) contains rtorrent and libtorrent, which are
+licensed under the GNU General Public License version 2 or (at your option) any
+later version, with an OpenSSL linking exception (see rtorrent's README "LICENSE"
+section). The full GPLv2 text is in this image at
+/usr/share/licenses/rtorrent/COPYING.
+
+The complete corresponding source is:
+
+  * libtorrent  — https://github.com/rakshasa/libtorrent  tag v0.16.13
+  * rtorrent    — https://github.com/rakshasa/rtorrent    tag v0.16.13
+
+plus the local patches applied at build time, which are included in this image at
+/usr/share/licenses/rtorrent/*.patch and in the packaging repository at
+https://github.com/mlamp/rtorrent-stack (rtorrentd/). The exact build recipe is the
+Dockerfile in that repository.
+
+For three (3) years from the date this image version was distributed, the
+maintainer will provide, to any third party, a complete machine-readable copy of
+the corresponding source on request, for no more than the cost of physically
+performing the distribution. Contact: open an issue at
+https://github.com/mlamp/rtorrent-stack/issues
+
+The bundled runtime libraries (OpenSSL, libcurl, zlib, c-ares, libstdc++, libgcc)
+retain their own licenses; their copyright/license files are reproduced in this
+image under /usr/share/licenses/third-party/.

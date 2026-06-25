@@ -1,0 +1,65 @@
+# Debug + AddressSanitizer build of the rtorrent stack, to localize the
+# intermittent rtorrent-main GPF/heap-corruption on large XML-RPC multicalls.
+#
+# Builds libtorrent + rtorrent v0.16.13 from source at -O0 -g3 -fsanitize=address
+# (BOTH libs instrumented so the cross-thread m_buffer/callback access is visible),
+# with the EPOLLHUP busy-loop patch applied (reproduce the DEPLOYED scenario).
+# Stays on debian (NOT distroless) so the ASan runtime resolves; runs rtorrent
+# directly so ASan reports land on stderr (docker logs).
+#
+#   docker build -t rtorrent:asan -f build/Dockerfile.asan build
+#   docker run --rm -v /tmp/asan-rt:/sock -v /tmp/asan-watch:/watch rtorrent:asan
+ARG DEBIAN_VERSION=13
+ARG LIBTORRENT_VERSION=v0.16.13
+ARG RTORRENT_VERSION=v0.16.13
+
+FROM debian:${DEBIAN_VERSION}-slim AS build
+ARG LIBTORRENT_VERSION
+ARG RTORRENT_VERSION
+# ASan + UBSan, no optimisation, full frames. Same flags for compile + link.
+ARG CXXFLAGS="-O0 -g3 -fno-omit-frame-pointer -fsanitize=address -fsanitize=undefined"
+ARG LDFLAGS="-fsanitize=address -fsanitize=undefined"
+ENV DEBIAN_FRONTEND=noninteractive \
+    PKG_CONFIG=/usr/bin/pkg-config \
+    PKG_CONFIG_PATH=/usr/local/lib/pkgconfig \
+    LD_LIBRARY_PATH=/usr/local/lib
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential autoconf automake libtool pkg-config git ca-certificates \
+      libssl-dev libcurl4-openssl-dev libc-ares-dev zlib1g-dev \
+      libasan8 libubsan1 gdb python3 procps \
+ && rm -rf /var/lib/apt/lists/*
+
+# ---- libtorrent + EPOLLHUP patch (instrumented) ----------------------------
+COPY libtorrent-scgi-epollhup-busyloop.patch /tmp/scgi-hup.patch
+WORKDIR /src/libtorrent
+RUN git init -q . \
+ && git remote add origin https://github.com/rakshasa/libtorrent.git \
+ && git fetch -q --depth 1 origin "${LIBTORRENT_VERSION}" \
+ && git checkout -q FETCH_HEAD \
+ && git apply -p1 --verbose /tmp/scgi-hup.patch \
+ && autoreconf -vfi \
+ && ./configure --enable-aligned \
+ && make -j"$(nproc)" CXXFLAGS="${CXXFLAGS}" LDFLAGS="${LDFLAGS}" \
+ && make install && ldconfig
+
+# ---- rtorrent (instrumented) -----------------------------------------------
+WORKDIR /src/rtorrent
+RUN git init -q . \
+ && git remote add origin https://github.com/rakshasa/rtorrent.git \
+ && git fetch -q --depth 1 origin "${RTORRENT_VERSION}" \
+ && git checkout -q FETCH_HEAD \
+ && autoreconf -vfi \
+ && ./configure --with-xmlrpc-tinyxml2 --without-ncurses \
+ && make -j"$(nproc)" CXXFLAGS="${CXXFLAGS}" LDFLAGS="${LDFLAGS}" \
+ && make install && ldconfig
+
+COPY rtorrent.rc.asan /etc/rtorrent/rtorrent.rc
+COPY repro.py /opt/repro.py
+RUN mkdir -p /tmp/rt/session /tmp/rt/dl /sock /watch
+
+# halt+report on the first error; leaks off (rtorrent has many, irrelevant here)
+ENV ASAN_OPTIONS=abort_on_error=1:halt_on_error=1:detect_leaks=0:detect_stack_use_after_return=1:strict_string_checks=1 \
+    UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+    LD_LIBRARY_PATH=/usr/local/lib HOME=/tmp/rt
+ENTRYPOINT ["/usr/local/bin/rtorrent", "-n", "-o", "import=/etc/rtorrent/rtorrent.rc"]

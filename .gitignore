@@ -1,0 +1,19 @@
+# Independently-versioned subtrees (their own git repos / upstream clones) —
+# excluded so they aren't slurped in as broken gitlinks.
+/webui/
+/src/
+
+# Local agent / tooling state
+/.claude/
+# Internal launch plan (contains the to-be-scrubbed emails + process notes; not for publishing)
+/docs/GO-LIVE.md
+
+# Build logs & redundant archives
+/build/*.log
+/proto.zip
+# UI design prototypes live with the web UI repo, not the daemon-packaging repo.
+/proto/
+
+# OS / editor cruft
+.DS_Store
+*.swp

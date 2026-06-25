@@ -1,0 +1,93 @@
+# rtorrent SCGI busy-loop — reproduction / fix-validation image
+#
+# Builds libtorrent + rtorrent from source on Alpine, then bakes in a self-contained
+# validation harness (repro.py + validate.sh). Supports two busy-loops:
+#   - EPIPE      (v0.16.10 write-window) : MODE=abort
+#   - EPOLLHUP   (v0.16.13 proc-window)  : MODE=hup
+#
+# For the v0.16.13 EPOLLHUP A/B the differ is the LIBTORRENT patch (APPLY_HUP_PATCH),
+# both at upstream v0.16.13:
+#   stock : APPLY_HUP_PATCH=0  (bug present  -> scgi thread pegs a core in MODE=hup)
+#   fixed : APPLY_HUP_PATCH=1  (bug repaired -> scgi thread stays idle)
+#
+#   docker build -t rtorrent-scgi:stock --build-arg APPLY_HUP_PATCH=0 -f build/Dockerfile build
+#   docker build -t rtorrent-scgi:fixed --build-arg APPLY_HUP_PATCH=1 -f build/Dockerfile build
+#   docker run --rm -e MODE=hup rtorrent-scgi:stock   # expect FAIL
+#   docker run --rm -e MODE=hup rtorrent-scgi:fixed   # expect PASS
+ARG ALPINE_VERSION=3.22
+FROM alpine:${ALPINE_VERSION}
+
+# Build flags mirror upstream (crazymax) minus -flto, for faster iteration.
+# Optimisation level is irrelevant to the bug, which lives in control flow.
+ARG CXXFLAGS="-O2 -w"
+
+RUN apk add --no-cache \
+      build-base automake autoconf libtool pkgconf git \
+      zlib-dev openssl-dev curl-dev c-ares-dev ncurses-dev linux-headers \
+      python3 bash procps-ng \
+ && echo "/usr/local/lib" > /etc/ld-musl-x86_64.path \
+ && echo "/lib" >> /etc/ld-musl-x86_64.path \
+ && echo "/usr/lib" >> /etc/ld-musl-x86_64.path
+
+ENV PKG_CONFIG_PATH=/usr/local/lib/pkgconfig
+ENV LD_LIBRARY_PATH=/usr/local/lib
+
+# ---- libtorrent (the EPOLLHUP fix + tracker-id self-deadlock fix live here) ----
+# APPLY_HUP_PATCH toggles the EPOLLHUP busy-loop fix; APPLY_TRACKERID_PATCH toggles the
+# TrackerWorker self-deadlock fix. For the tracker-id A/B: stock (=0) wedges main+tracker at
+# 0% CPU on a mass-start + session.save; fixed (=1) survives. See
+# docs/RCA-rtorrent-scgi-main-wedge-2026-06-09.md.
+ARG LIBTORRENT_REPO=https://github.com/rakshasa/libtorrent.git
+ARG LIBTORRENT_REF=v0.16.13
+ARG APPLY_HUP_PATCH=0
+ARG APPLY_TRACKERID_PATCH=0
+COPY libtorrent-scgi-epollhup-busyloop.patch /tmp/scgi-hup.patch
+COPY libtorrent-tracker-id-selfdeadlock.patch /tmp/tracker-id.patch
+WORKDIR /usr/local/src/libtorrent
+RUN git init -q . \
+ && git remote add origin "${LIBTORRENT_REPO}" \
+ && git fetch -q --depth 1 origin "${LIBTORRENT_REF}" \
+ && git checkout -q FETCH_HEAD \
+ && if [ "${APPLY_HUP_PATCH}" = "1" ]; then \
+        echo ">> applying EPOLLHUP busy-loop patch"; git apply -p1 --verbose /tmp/scgi-hup.patch; \
+      else echo ">> stock libtorrent (no EPOLLHUP patch)"; fi \
+ && if [ "${APPLY_TRACKERID_PATCH}" = "1" ]; then \
+        echo ">> applying tracker-id self-deadlock patch"; git apply -p1 --verbose /tmp/tracker-id.patch; \
+      else echo ">> stock libtorrent (no tracker-id patch)"; fi \
+ && autoreconf -vfi \
+ && ./configure --enable-aligned \
+ && make -j"$(nproc)" CXXFLAGS="${CXXFLAGS}" \
+ && make install
+
+# ---- rtorrent (upstream v0.16.13 for both; EPIPE fix 49625ab5e is in here) --
+# d.bitfield NULL-deref A/B: APPLY_BITFIELD_PATCH=0 stock (SEGV when details view
+# requests d.bitfield on a closed/unallocated torrent); =1 applies the empty() guard.
+# See docs/RCA-rtorrent-d-bitfield-null-deref-2026-06-09.md.
+ARG RTORRENT_REPO=https://github.com/rakshasa/rtorrent.git
+ARG RTORRENT_REF=v0.16.13
+ARG APPLY_BITFIELD_PATCH=0
+COPY rtorrent-d-bitfield-null-deref.patch /tmp/d-bitfield.patch
+WORKDIR /usr/local/src/rtorrent
+RUN git init -q . \
+ && git remote add origin "${RTORRENT_REPO}" \
+ && git fetch -q --depth 1 origin "${RTORRENT_REF}" \
+ && git checkout -q FETCH_HEAD \
+ && git rev-parse HEAD > /opt-rtorrent-sha 2>/dev/null || true \
+ && if [ "${APPLY_BITFIELD_PATCH}" = "1" ]; then \
+        echo ">> applying d.bitfield NULL-deref guard"; git apply -p1 --verbose /tmp/d-bitfield.patch; \
+      else echo ">> stock rtorrent (no d.bitfield guard)"; fi \
+ && autoreconf -vfi \
+ && ./configure --with-xmlrpc-tinyxml2 --with-ncurses \
+ && make -j"$(nproc)" CXXFLAGS="${CXXFLAGS}" \
+ && make install
+
+# Record what we actually built, for the validation banner.
+RUN printf '%s\n' "${RTORRENT_REPO}" "${RTORRENT_REF}" > /opt-build-info
+
+ENV HOME=/root
+COPY rtorrent.rc /root/.rtorrent.rc
+COPY repro.py validate.sh /opt/
+RUN chmod +x /opt/validate.sh /opt/repro.py
+
+# Default: run the A/B validation harness. Override CMD to get a shell.
+CMD ["/opt/validate.sh"]

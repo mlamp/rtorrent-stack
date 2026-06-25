@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Derived from rakshasa/libtorrent @ v0.16.13
+# This patch is a derivative work of GPL-licensed sources; see ../LICENSE.
+
+diff --git a/src/torrent/system/poll_epoll.cc b/src/torrent/system/poll_epoll.cc
+index 3d1b3c5..bc91e3e 100644
+--- a/src/torrent/system/poll_epoll.cc
++++ b/src/torrent/system/poll_epoll.cc
+@@ -244,7 +244,23 @@ Poll::process() {
+ 
+     auto* poll_event = static_cast<PollEvent*>(itr->data.ptr);
+ 
+-    if (itr->events & EPOLLERR) {
++    // EPOLLHUP (like EPOLLERR) is reported by epoll regardless of the interest
++    // mask and, with level-triggered epoll, is re-reported on every epoll_wait()
++    // until the fd is closed/removed. A graceful peer close (FIN) raises EPOLLHUP
++    // *without* EPOLLERR. That is harmless while the fd still has read interest
++    // (the EPOLLIN branch below observes EOF via recv()==0 and closes), but
++    // rpc::SCgiTask removes its read interest while the request is processed on the
++    // main thread and only re-arms write later (remove_read() -> ... -> insert_write()).
++    // During that window the mask is EPOLLERR-only: a bare HUP then matches no branch,
++    // the fd is never consumed or closed, and epoll_wait() keeps returning it forever
++    // -> the thread spins at 100% CPU (event_write() is never reached, so the EPIPE
++    // close cannot rescue it). Route such a hangup through the error/close path. The
++    // !EPOLLIN guard confines this to fds that have given up read interest, so every
++    // still-reading fd (peers, listeners, resolvers) keeps draining EOF as before.
++    bool is_error = (itr->events & EPOLLERR) ||
++                    ((itr->events & EPOLLHUP) && (poll_event->mask & EPOLLERR) && !(poll_event->mask & EPOLLIN));
++
++    if (is_error) {
+       count++;
+ 
+       if (poll_event->event == nullptr)

@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Derived from rakshasa/libtorrent @ v0.16.13
+# This patch is a derivative work of GPL-licensed sources; see ../LICENSE.
+
+diff --git a/src/tracker/tracker_http.cc b/src/tracker/tracker_http.cc
+index e38c9a9..b3b872b 100644
+--- a/src/tracker/tracker_http.cc
++++ b/src/tracker/tracker_http.cc
+@@ -379,7 +379,13 @@ TrackerHttp::update_tracker_id(const std::string& id) {
+   if (id.empty())
+     return;
+ 
+-  set_tracker_id_safe(id);
++  // update_tracker_id() is only ever reached with the worker lock already held:
++  // process_success() and process_failure() both take lock_guard() before calling it.
++  // m_mutex is a non-recursive std::mutex, so the previous set_tracker_id_safe() -
++  // which re-acquires lock_guard() - self-deadlocked the tracker thread whenever a
++  // tracker returned a "tracker id" in its announce/scrape response. Assign without
++  // re-locking.
++  set_tracker_id(id);
+ }
+ 
+ void
+diff --git a/src/tracker/tracker_worker.h b/src/tracker/tracker_worker.h
+index 2a26905..7485666 100644
+--- a/src/tracker/tracker_worker.h
++++ b/src/tracker/tracker_worker.h
+@@ -69,6 +69,11 @@ protected:
+   std::string         tracker_id_safe() const;
+   void                set_tracker_id_safe(const std::string& id);
+ 
++  // Assign the tracker id WITHOUT locking; the caller must already hold the worker
++  // lock (lock_guard()). m_mutex is a non-recursive std::mutex, so calling the locking
++  // set_tracker_id_safe() from an already-locked context self-deadlocks the thread.
++  void                set_tracker_id(const std::string& id);
++
+   void                mark_starting_request();
+ 
+   auto&               callback_id()                         { return m_callback_id; }
+@@ -144,6 +149,11 @@ TrackerWorker::set_tracker_id_safe(const std::string& id) {
+   m_tracker_id = id;
+ }
+ 
++inline void
++TrackerWorker::set_tracker_id(const std::string& id) {
++  m_tracker_id = id;
++}
++
+ } // namespace torrent
+ 
+ #endif // LIBTORRENT_TRACKER_TRACKER_WORKER_H

@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  hadolint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: rtorrentd/Dockerfile
+          failure-threshold: error
+
+  patches-identical:
+    # The 3 shared patches are duplicated in build/ (A/B harness) and rtorrentd/
+    # (the product image). Fail if they drift. The 4th (ASAN) patch is rtorrentd-only.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          for p in libtorrent-scgi-epollhup-busyloop libtorrent-tracker-id-selfdeadlock rtorrent-d-bitfield-null-deref; do
+            cmp "build/$p.patch" "rtorrentd/$p.patch" || { echo "patch $p differs between build/ and rtorrentd/"; exit 1; }
+          done
+
+  build:
+    # The only proof the 4 patches still apply to upstream v0.16.13 (it git-fetches
+    # the tag and `git apply`s them). amd64-only and no push — native, ~no emulation.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: rtorrentd
+          platforms: linux/amd64
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

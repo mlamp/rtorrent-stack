@@ -1,0 +1,24 @@
+# rtorrent config for the ASAN repro: headless, unix SCGI on a mounted volume,
+# watch-loads synthetic .torrent files so d.multicall2 has many large rows.
+system.daemon.set = true
+session.path.set      = /tmp/rt/session/
+directory.default.set = /tmp/rt/dl/
+
+# Quiet the network so the scgi/main threads are the only movers.
+dht.mode.set         = disable
+protocol.pex.set     = no
+trackers.use_udp.set = no
+network.port_range.set  = 6890-6890
+network.port_random.set = no
+
+# SCGI on a host-mounted volume so the repro (on the host) can dial it.
+network.scgi.open_local       = /sock/rpc.socket
+network.xmlrpc.size_limit.set = 268435456
+
+# Load every synthetic .torrent dropped into /watch (no data needed — they sit
+# incomplete in the "main" view, which is all d.multicall2 needs).
+schedule2 = watch, 2, 2, "load.start=/watch/*.torrent"
+
+pieces.hash.on_completion.set = no
+# No lock: a crash should not leave a stale lock during iteration.
+session.use_lock.set = no

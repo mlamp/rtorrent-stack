@@ -1,0 +1,6 @@
+# Build context is rtorrentd/. Keep only what the Dockerfile COPYs.
+README.md
+release.sh
+.dockerignore
+Dockerfile.asan
+*.md
