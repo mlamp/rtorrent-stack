@@ -40,7 +40,7 @@ jobs:
           rt="$(echo "${GITHUB_REF_NAME}" | sed -E 's/-[0-9]+$//')"
           echo "rt=v${rt}" >> "$GITHUB_OUTPUT"
       - name: Build & push (${{ matrix.arch }})
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: rtorrentd
           platforms: linux/${{ matrix.arch }}
