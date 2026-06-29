@@ -24,5 +24,5 @@ will rebase onto fixed upstream releases.
 ## Patches
 
 The local patches are GPL-2.0-or-later derivative works with SPDX headers and RCA write-ups
-in `docs/`. They fix daemon-wedging bugs (SCGI EPOLLHUP busy-loop, TrackerWorker
-self-deadlock, `d.bitfield` NULL-deref); they do not alter rtorrent's security posture.
+in `docs/`. They fix daemon CPU-spin / crash bugs (SCGI EPOLLHUP busy-loop, HashQueue
+lost-wakeup busy-spin, `d.bitfield` NULL-deref); they do not alter rtorrent's security posture.

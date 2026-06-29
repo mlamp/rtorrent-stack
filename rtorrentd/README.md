@@ -9,19 +9,18 @@ Image: **`ghcr.io/mlamp/rtorrent`**
 
 ## What's inside
 
-- **rtorrent + libtorrent v0.16.13** (upstream `rakshasa`), built on `debian:13-slim` (glibc),
-  `--without-ncurses`. v0.16.13 already contains the SCGI EPIPE busy-loop fix (`49625ab5e`), so
-  a large `d.multicall` abandoned mid-read can't peg the SCGI thread.
+- **rtorrent + libtorrent v0.16.15** (upstream `rakshasa`), built on `debian:13-slim` (glibc),
+  `--without-ncurses`. v0.16.15 already contains the SCGI EPIPE busy-loop fix (`49625ab5e`) and
+  the TrackerWorker self-deadlock fix (`04469ae8`, landed v0.16.14), so neither needs a local patch.
 - **Local patches** applied at build time (see `Dockerfile`):
   - `libtorrent-scgi-epollhup-busyloop.patch` — route bare EPOLLHUP through the close path so a
     graceful client FIN during in-flight RPC processing can't spin the SCGI thread at 100% CPU.
     RCA: `docs/RCA-rtorrent-scgi-epollhup-2026-06-09.md`.
-  - `libtorrent-tracker-id-selfdeadlock.patch` — fix a **TrackerWorker self-deadlock**:
-    `TrackerHttp::update_tracker_id()` is called with the worker lock already held but re-locked
-    the non-recursive `m_mutex` via `set_tracker_id_safe()`, deadlocking the tracker thread
-    whenever a tracker returned a `"tracker id"` in its announce/scrape response. A mass-start
-    announce burst trips it; main then parks on the same mutex and the daemon wedges at 0% CPU.
-    Proven by live core capture. RCA: `docs/RCA-rtorrent-scgi-main-wedge-2026-06-09.md`.
+  - `libtorrent-hash-queue-lostwakeup.patch` — fix a **HashQueue busy-spin** (lost-wakeup) present
+    v0.16.13..master (introduced by `d24d0a25`, no upstream fix): `HashQueue::remove()` waits out of
+    lock on a global edge atomic, so once a prior completed-but-undrained chunk leaves the flag set,
+    it busy-spins at 100% CPU until its own in-flight chunk lands. Restores the pre-`d24d0a25`
+    predicate-`condition_variable` handoff. RCA: `docs/RCA-rtorrent-hashqueue-lost-wakeup-2026-06-27.md`.
   - `rtorrent-d-bitfield-null-deref.patch` — guard `d.bitfield` against an unallocated bitfield
     (closed/cache-evicted torrent) → SEGV. RCA: `docs/RCA-rtorrent-d-bitfield-null-deref-2026-06-09.md`.
 - Runtime **`gcr.io/distroless/cc-debian13:nonroot`** (uid 65532, no shell/apt). rtorrent's
@@ -65,8 +64,8 @@ import=…`). Mount your own over it to customize. Defaults:
 
 ```bash
 docker build -t rtorrent:dev .     # local (amd64)
-./release.sh                       # multi-arch -> ghcr.io/mlamp/rtorrent:{0.16.13,latest}
-./release.sh 0.16.14               # different rtorrent version (also bump the Dockerfile ARGs)
+./release.sh                       # multi-arch -> ghcr.io/mlamp/rtorrent:{0.16.15,latest}
+./release.sh 0.16.16               # different rtorrent version (also bump the Dockerfile ARGs)
 ```
 
 The clean daemon supersedes the interim drop-in

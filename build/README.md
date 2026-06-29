@@ -1,10 +1,15 @@
 # rtorrent SCGI EPIPE busy-loop — fix + validation
 
 > **Superseded for new deployments:** the clean distroless daemon image in
-> [`../rtorrentd`](../rtorrentd) (`ghcr.io/mlamp/rtorrent`, upstream rtorrent **v0.16.13**
+> [`../rtorrentd`](../rtorrentd) (`ghcr.io/mlamp/rtorrent`, upstream rtorrent **v0.16.15**
 > which already contains this fix) replaces the `rtorrent-rutorrent:0.16.10-scgifix` drop-in
 > described below. This directory remains the from-scratch A/B harness that proved the
 > one-line fix in isolation.
+
+> **Patch set at v0.16.15** (see each patch header for the full RCA): `libtorrent-scgi-epollhup-busyloop`
+> and `rtorrent-d-bitfield-null-deref` are still required and apply cleanly; `libtorrent-hash-queue-lostwakeup`
+> is new (see below); the v0.16.13 `libtorrent-tracker-id-selfdeadlock` patch was **dropped** — fixed
+> upstream by `04469ae8` in v0.16.14.
 
 Fixes the `rtorrent-tv` defect in
 [`../docs/RCA-rtorrent-tv-scgi-cpu-2026-06-08.md`](../docs/RCA-rtorrent-tv-scgi-cpu-2026-06-08.md):
@@ -95,3 +100,56 @@ docker exec rtorrent-tv cat /etc/rtorrent-scgi-epipe-fix
 
 Alternative without a custom image: bump the crazymax image to one built from
 rtorrent `v0.16.13` once it is published upstream.
+
+---
+
+## HashQueue busy-spin (lost-wakeup) — libtorrent, v0.16.13..master
+
+A second, unrelated libtorrent defect carried in the v0.16.15 patch set
+(`libtorrent-hash-queue-lostwakeup.patch`). Introduced by `d24d0a25` ("Removed
+SignalBitfield and replaced it with callbacks"); **no upstream fix on any branch**
+(`src/data/hash_queue.{cc,h}` are byte-identical v0.16.15 ↔ master).
+
+`HashQueue::remove()` (main thread) waits **out of lock** on a **global edge atomic**
+(`m_has_done_chunks.wait(false)`) for its in-flight chunk. `work()` — the only code that
+clears that flag — is also main-thread-only and is dispatched via `main_thread::callback`,
+so it cannot run while `remove()` owns the main thread. Once any prior completed-but-undrained
+chunk has left the flag `true`, `wait(false)` returns immediately every iteration and
+`remove()` degenerates into a **100% CPU busy-spin** until its own chunk's `chunk_done()`
+lands. The fix restores the pre-`d24d0a25` predicate-`condition_variable` handoff (per-chunk
+predicate wait under the lock; unconditional `notify_all()` under the lock), keeping the
+modern `main_thread::callback([]{work();})` dispatch.
+
+**Scope:** this removes the CPU burn (spin → quiet CV sleep). It does **not** remove the
+pre-existing main-thread *block* on an in-flight chunk (true of the pre-bug CV version too),
+and makes **no** claim about any observed live stall (a prior live core proved an unrelated
+tracker self-deadlock was the real field wedge, with HashQueue in no stack).
+
+### Red → green proof (cppunit unit test)
+
+Validated by a new deterministic regression case, `test_hash_queue::test_remove_busy_spin`
+(`test-hashqueue-busyspin.patch`), which forces the exact interleaving and measures the
+waiting thread's consumed CPU (`CLOCK_THREAD_CPUTIME_ID`): a spin burns ~the full gate,
+a CV sleep burns ~0. Host lacks automake/cppunit, so prove it in a throwaway `debian:13-slim`
+container (default `./configure` keeps thread-identity asserts live):
+
+```bash
+# from this directory (build/), with both patches present here
+docker run --rm -v "$PWD:/patches:ro" debian:13-slim bash -euxc '
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update && apt-get install -y --no-install-recommends \
+      build-essential autoconf automake libtool pkg-config git ca-certificates \
+      libssl-dev libcurl4-openssl-dev libc-ares-dev zlib1g-dev libcppunit-dev
+  git clone --depth 1 -b v0.16.15 https://github.com/rakshasa/libtorrent.git /src/lt && cd /src/lt
+  autoreconf -vfi && ./configure --enable-aligned && make -j"$(nproc)" CXXFLAGS="-O0 -g"
+  git apply -p1 --verbose /patches/test-hashqueue-busyspin.patch           # add the regression test
+  make -C test -j"$(nproc)" LibTorrent_Test_Data CXXFLAGS="-O0 -g"
+  echo "=== RED (unpatched): expect test_remove_busy_spin to FAIL ===";  ./test/LibTorrent_Test_Data || true
+  git apply -p1 --verbose /patches/libtorrent-hash-queue-lostwakeup.patch  # apply the fix
+  make -j"$(nproc)" CXXFLAGS="-O0 -g" && make -C test -j"$(nproc)" LibTorrent_Test_Data CXXFLAGS="-O0 -g"
+  echo "=== GREEN (patched): expect all 12 data tests OK ===";            ./test/LibTorrent_Test_Data
+'
+```
+
+Observed: RED reports `Waiting-thread CPU consumed: ~2.0s (threshold 0.20s)` and fails;
+GREEN passes all 12 `data` cases (including the existing `test_erase`/`test_erase_stress`).

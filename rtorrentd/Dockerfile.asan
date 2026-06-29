@@ -32,16 +32,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libasan8 \
  && rm -rf /var/lib/apt/lists/*
 
-# libtorrent + EPOLLHUP patch + tracker-id self-deadlock patch, instrumented
+# libtorrent + EPOLLHUP patch, instrumented.
+# This image is a DELIBERATE DEBUG FREEZE on v0.16.13 (the version the rtorrent-main GPF was
+# investigated on). The tracker-id self-deadlock patch is intentionally NOT applied here: it was
+# dropped from the stack (fixed upstream by 04469ae8 in v0.16.14) and would only hang, not produce
+# an ASan report. Bump LIBTORRENT_VERSION/RTORRENT_VERSION above to debug a newer tree.
 COPY libtorrent-scgi-epollhup-busyloop.patch /tmp/scgi-hup.patch
-COPY libtorrent-tracker-id-selfdeadlock.patch /tmp/tracker-id.patch
 WORKDIR /src/libtorrent
 RUN git init -q . \
  && git remote add origin https://github.com/rakshasa/libtorrent.git \
  && git fetch -q --depth 1 origin "${LIBTORRENT_VERSION}" \
  && git checkout -q FETCH_HEAD \
  && git apply -p1 /tmp/scgi-hup.patch \
- && git apply -p1 /tmp/tracker-id.patch \
  && autoreconf -vfi \
  && ./configure --enable-aligned \
  && make -j"$(nproc)" CXXFLAGS="${CXXFLAGS}" LDFLAGS="${LDFLAGS}" \

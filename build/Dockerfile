@@ -5,8 +5,8 @@
 #   - EPIPE      (v0.16.10 write-window) : MODE=abort
 #   - EPOLLHUP   (v0.16.13 proc-window)  : MODE=hup
 #
-# For the v0.16.13 EPOLLHUP A/B the differ is the LIBTORRENT patch (APPLY_HUP_PATCH),
-# both at upstream v0.16.13:
+# For the EPOLLHUP A/B the differ is the LIBTORRENT patch (APPLY_HUP_PATCH), both at
+# upstream v0.16.15:
 #   stock : APPLY_HUP_PATCH=0  (bug present  -> scgi thread pegs a core in MODE=hup)
 #   fixed : APPLY_HUP_PATCH=1  (bug repaired -> scgi thread stays idle)
 #
@@ -14,6 +14,9 @@
 #   docker build -t rtorrent-scgi:fixed --build-arg APPLY_HUP_PATCH=1 -f build/Dockerfile build
 #   docker run --rm -e MODE=hup rtorrent-scgi:stock   # expect FAIL
 #   docker run --rm -e MODE=hup rtorrent-scgi:fixed   # expect PASS
+#
+# The HashQueue busy-spin (d24d0a25) is validated by the cppunit unit test, NOT this SCGI
+# repro; APPLY_HASHQUEUE_PATCH carries the fix. See build/README.md for the red->green recipe.
 ARG ALPINE_VERSION=3.22
 FROM alpine:${ALPINE_VERSION}
 
@@ -32,17 +35,19 @@ RUN apk add --no-cache \
 ENV PKG_CONFIG_PATH=/usr/local/lib/pkgconfig
 ENV LD_LIBRARY_PATH=/usr/local/lib
 
-# ---- libtorrent (the EPOLLHUP fix + tracker-id self-deadlock fix live here) ----
-# APPLY_HUP_PATCH toggles the EPOLLHUP busy-loop fix; APPLY_TRACKERID_PATCH toggles the
-# TrackerWorker self-deadlock fix. For the tracker-id A/B: stock (=0) wedges main+tracker at
-# 0% CPU on a mass-start + session.save; fixed (=1) survives. See
-# docs/RCA-rtorrent-scgi-main-wedge-2026-06-09.md.
+# ---- libtorrent (the EPOLLHUP fix + HashQueue lost-wakeup fix live here) ----
+# APPLY_HUP_PATCH toggles the EPOLLHUP busy-loop fix; APPLY_HASHQUEUE_PATCH toggles the
+# HashQueue busy-spin fix (d24d0a25; v0.16.13..master). The HashQueue defect is exercised by
+# the cppunit unit test rather than this SCGI repro harness — see build/test-hashqueue-busyspin.patch
+# and the red->green recipe in build/README.md.
+# (The v0.16.13 tracker-id self-deadlock toggle is DROPPED: fixed upstream by 04469ae8 in
+#  v0.16.14, no longer applies to v0.16.15. See docs/RCA-rtorrent-scgi-main-wedge-2026-06-09.md.)
 ARG LIBTORRENT_REPO=https://github.com/rakshasa/libtorrent.git
-ARG LIBTORRENT_REF=v0.16.13
+ARG LIBTORRENT_REF=v0.16.15
 ARG APPLY_HUP_PATCH=0
-ARG APPLY_TRACKERID_PATCH=0
+ARG APPLY_HASHQUEUE_PATCH=0
 COPY libtorrent-scgi-epollhup-busyloop.patch /tmp/scgi-hup.patch
-COPY libtorrent-tracker-id-selfdeadlock.patch /tmp/tracker-id.patch
+COPY libtorrent-hash-queue-lostwakeup.patch /tmp/hash-queue.patch
 WORKDIR /usr/local/src/libtorrent
 RUN git init -q . \
  && git remote add origin "${LIBTORRENT_REPO}" \
@@ -51,20 +56,20 @@ RUN git init -q . \
  && if [ "${APPLY_HUP_PATCH}" = "1" ]; then \
         echo ">> applying EPOLLHUP busy-loop patch"; git apply -p1 --verbose /tmp/scgi-hup.patch; \
       else echo ">> stock libtorrent (no EPOLLHUP patch)"; fi \
- && if [ "${APPLY_TRACKERID_PATCH}" = "1" ]; then \
-        echo ">> applying tracker-id self-deadlock patch"; git apply -p1 --verbose /tmp/tracker-id.patch; \
-      else echo ">> stock libtorrent (no tracker-id patch)"; fi \
+ && if [ "${APPLY_HASHQUEUE_PATCH}" = "1" ]; then \
+        echo ">> applying HashQueue lost-wakeup patch"; git apply -p1 --verbose /tmp/hash-queue.patch; \
+      else echo ">> stock libtorrent (no HashQueue patch)"; fi \
  && autoreconf -vfi \
  && ./configure --enable-aligned \
  && make -j"$(nproc)" CXXFLAGS="${CXXFLAGS}" \
  && make install
 
-# ---- rtorrent (upstream v0.16.13 for both; EPIPE fix 49625ab5e is in here) --
+# ---- rtorrent (upstream v0.16.15 for both; EPIPE fix 49625ab5e is in here) --
 # d.bitfield NULL-deref A/B: APPLY_BITFIELD_PATCH=0 stock (SEGV when details view
 # requests d.bitfield on a closed/unallocated torrent); =1 applies the empty() guard.
 # See docs/RCA-rtorrent-d-bitfield-null-deref-2026-06-09.md.
 ARG RTORRENT_REPO=https://github.com/rakshasa/rtorrent.git
-ARG RTORRENT_REF=v0.16.13
+ARG RTORRENT_REF=v0.16.15
 ARG APPLY_BITFIELD_PATCH=0
 COPY rtorrent-d-bitfield-null-deref.patch /tmp/d-bitfield.patch
 WORKDIR /usr/local/src/rtorrent

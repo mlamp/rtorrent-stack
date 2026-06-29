@@ -1,0 +1,179 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Derived from rakshasa/libtorrent @ v0.16.15 (test/data/test_hash_queue.{cc,h}).
+# This patch is a derivative work of GPL-licensed sources; see ../LICENSE.
+#
+# Regression test for the HashQueue busy-spin (lost-wakeup) fixed by
+# libtorrent-hash-queue-lostwakeup.patch. Adds test_hash_queue::test_remove_busy_spin,
+# which forces the exact interleaving and discriminates spin-vs-sleep by the waiting
+# thread's consumed CPU (CLOCK_THREAD_CPUTIME_ID): RED ~= the full gate, GREEN ~= 0.
+# Build-only (never shipped in the image). See build/README.md for the red->green recipe.
+
+diff --git a/test/data/test_hash_queue.cc b/test/data/test_hash_queue.cc
+index 8fca2520..8495ee96 100644
+--- a/test/data/test_hash_queue.cc
++++ b/test/data/test_hash_queue.cc
+@@ -2,8 +2,17 @@
+ 
+ #include "test_hash_queue.h"
+ 
++#include <atomic>
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <ctime>
+ #include <functional>
++#include <string>
++#include <thread>
+ 
++#include "data/hash_chunk.h"
++#include "data/hash_check_queue.h"
+ #include "data/hash_queue.h"
+ #include "data/hash_queue_node.h"
+ #include "torrent/chunk_manager.h"
+@@ -29,6 +38,15 @@ chunk_done(torrent::ChunkList* chunk_list, done_chunks_type* done_chunks, torren
+   chunk_list->release(&handle, torrent::ChunkList::release_default);
+ }
+ 
++// Per-thread CPU time of the *calling* thread. A busy spin burns CPU here;
++// a thread blocked in a futex/CV accrues ~none regardless of wall time.
++double
++current_thread_cpu_seconds() {
++  struct timespec ts;
++  clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
++  return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) / 1e9;
++}
++
+ bool
+ check_for_chunk_done(torrent::HashQueue* hash_queue, done_chunks_type* done_chunks, int index) {
+   hash_queue->work();
+@@ -139,6 +157,111 @@ test_hash_queue::test_erase_stress() {
+   CLEANUP_CHUNK_LIST();
+ }
+ 
++// Regression test for the HashQueue busy-spin introduced by d24d0a25 (present
++// v0.16.13..master). HashQueue::remove() waits on a GLOBAL edge atomic
++// (m_has_done_chunks.wait(false), hash_queue.cc:98) instead of a per-chunk
++// predicate. If any *other* completed-but-undrained chunk left that flag == true,
++// wait(false) returns immediately every iteration and the main thread BUSY-SPINS
++// at 100% CPU while its own chunk is still hashing -- because work() (the only
++// code that clears the flag) cannot run on the main thread while it is parked
++// inside remove(). The existing suite never covers this path (test_erase removes
++// chunks while still in the check queue, so result==true).
++//
++// IMPORTANT: this case relies on the fixture NOT pumping the main event loop --
++// the test thread is "main" and we never call work() before remove(), so the
++// callback(work) posted by chunk_done(B) never runs and the flag stays true.
++void
++test_hash_queue::test_remove_busy_spin() {
++  SETUP_CHUNK_LIST();
++  SETUP_HASH_QUEUE();   // creates hash_queue + installs the default slot_chunk_done
++
++  static const uint32_t GATE_INDEX           = 1;      // chunk A: the remove() target we gate
++  static const int      GATE_MS              = 2000;   // how long A is held "in flight"
++  static const double   SPIN_CPU_THRESHOLD_S = 0.20;   // >> parked cost (~ms), << spun cost (~GATE_MS)
++
++  std::atomic<bool> a_reached{false};      // set on the disk thread once A is mid-flight
++  std::atomic<bool> release_a{false};      // watchdog ungates A's chunk_done()
++  std::atomic<bool> remove_finished{false};
++
++  // Intercept chunk completion ON THE REAL DISK THREAD (so chunk_done()'s disk
++  // assert holds). B completes normally and sets m_has_done_chunks=true; A is
++  // gated just before its chunk_done(), so remove(A) sees result==false and A is
++  // not yet in m_done_chunks. perform() pops A (hash_check_queue.cc:97) BEFORE
++  // calling this slot, so once a_reached is observed A is provably out of the
++  // check queue and remove(A) will enter the wait path.
++  torrent::ThreadDisk::thread_disk()->hash_check_queue()->slot_chunk_done() =
++    [&](auto hc, const auto& hv) {
++      if (hc->handle().index() == GATE_INDEX) {
++        a_reached.store(true, std::memory_order_release);
++        a_reached.notify_all();
++        while (!release_a.load(std::memory_order_acquire))
++          release_a.wait(false);
++      }
++      hash_queue->chunk_done(hc, hv);
++    };
++
++  // B (index 0) and A (index 1) share id == NULL, like test_erase. The single
++  // disk thread performs them FIFO: B's chunk_done() flips the flag true and
++  // leaves B in m_done_chunks; A blocks in the interceptor.
++  hash_queue->push_back(chunk_list->get(0, torrent::ChunkList::get_not_hashing | torrent::ChunkList::get_blocking),
++                        NULL, std::bind(&chunk_done, chunk_list, &done_chunks, std::placeholders::_1, std::placeholders::_2));
++  hash_queue->push_back(chunk_list->get(GATE_INDEX, torrent::ChunkList::get_not_hashing | torrent::ChunkList::get_blocking),
++                        NULL, std::bind(&chunk_done, chunk_list, &done_chunks, std::placeholders::_1, std::placeholders::_2));
++
++  // Wait until A is provably mid-flight (=> B already completed: flag true, map={B}).
++  while (!a_reached.load(std::memory_order_acquire))
++    a_reached.wait(false);
++
++  // Watchdog: release the gate after GATE_MS so remove() finishes on BOTH builds;
++  // hard-abort only if a pathologically broken build never returns (~30s grace, so
++  // a slow/loaded CI cannot false-abort a correct patched build).
++  std::thread watchdog([&]() {
++    std::this_thread::sleep_for(std::chrono::milliseconds(GATE_MS));
++    release_a.store(true, std::memory_order_release);
++    release_a.notify_all();
++
++    for (int i = 0; i < 3000; ++i) {            // up to ~30s after release
++      if (remove_finished.load(std::memory_order_acquire))
++        return;
++      std::this_thread::sleep_for(std::chrono::milliseconds(10));
++    }
++    std::fprintf(stderr, "test_hash_queue::test_remove_busy_spin: "
++                         "remove() never returned after gate release -> deadlock/livelock\n");
++    std::abort();   // last-resort livelock guard: aborts the whole test binary, only on a broken build
++  });
++
++  // remove(NULL) drains B instantly, then waits for A. Unpatched: busy-spin
++  // (CPU ~GATE_MS). Patched: sleeps on the CV (CPU ~0). Measured on this (main)
++  // thread, which does nothing but remove().
++  const double cpu_before = current_thread_cpu_seconds();
++  hash_queue->remove(NULL);
++  const double cpu_after  = current_thread_cpu_seconds();
++
++  remove_finished.store(true, std::memory_order_release);
++  watchdog.join();
++
++  const double spin_cpu = cpu_after - cpu_before;
++
++  // Do NOT reassign slot_chunk_done() here: the disk thread may still be unwinding
++  // HashCheckQueue::perform() inside the old interceptor, and destroying the live
++  // std::function would be a data race. Nothing calls the slot again (the check queue is
++  // empty and no more chunks are pushed); the captured locals outlive this function, and
++  // tearDown stops the disk thread before the slot is replaced — same pattern as test_erase.
++
++  CPPUNIT_ASSERT_MESSAGE(
++    "HashQueue::remove() busy-spun on m_has_done_chunks.wait(false) instead of "
++    "sleeping while its chunk was still hashing (edge-flag lost-wakeup, "
++    "hash_queue.cc:98). Waiting-thread CPU consumed: " + std::to_string(spin_cpu) +
++    "s (threshold " + std::to_string(SPIN_CPU_THRESHOLD_S) + "s)",
++    spin_cpu < SPIN_CPU_THRESHOLD_S);
++
++  CPPUNIT_ASSERT(hash_queue->empty());
++  CPPUNIT_ASSERT(torrent::ThreadDisk::thread_disk()->hash_check_queue()->empty());
++
++  hash_queue.reset();
++  CLEANUP_CHUNK_LIST();
++}
++
+ // Test erase of different id's.
+ 
+ // Current code doesn't work well if we remove a hash...
+diff --git a/test/data/test_hash_queue.h b/test/data/test_hash_queue.h
+index 5e2e6060..58124b19 100644
+--- a/test/data/test_hash_queue.h
++++ b/test/data/test_hash_queue.h
+@@ -7,6 +7,7 @@ class test_hash_queue : public TestFixtureWithMainAndDiskThread {
+   CPPUNIT_TEST(test_multiple);
+   CPPUNIT_TEST(test_erase);
+   CPPUNIT_TEST(test_erase_stress);
++  CPPUNIT_TEST(test_remove_busy_spin);
+ 
+   CPPUNIT_TEST_SUITE_END();
+ 
+@@ -15,5 +16,6 @@ public:
+   void test_multiple();
+   void test_erase();
+   void test_erase_stress();
++  void test_remove_busy_spin();
+ };
+ 

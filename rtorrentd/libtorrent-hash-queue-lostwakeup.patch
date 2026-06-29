@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Derived from rakshasa/libtorrent @ v0.16.15.
+# This patch is a derivative work of GPL-licensed sources; see ../LICENSE.
+#
+# HashQueue busy-spin (lost-wakeup), present v0.16.13..master, introduced by
+# d24d0a25 ("Removed SignalBitfield and replaced it with callbacks"). No upstream
+# fix exists on any branch.
+#
+# HashQueue::remove() (main thread) waits OUT OF LOCK on a GLOBAL edge atomic,
+# m_has_done_chunks.wait(false) (src/data/hash_queue.cc:98), for its in-flight
+# chunk. work() -- the ONLY code that clears that flag (hash_queue.cc:128) -- is
+# also main-thread-only and is dispatched via main_thread::callback. While
+# remove() owns the main thread inside its while-loop, that work() callback can
+# never run, so once any prior completed-but-undrained chunk has left the flag
+# true, wait(false) returns immediately every iteration => remove() degenerates
+# into a 100% CPU busy spin until its own chunk's chunk_done() lands (or a
+# permanent 100%-CPU hang if the disk thread stops first, e.g. a close/shutdown
+# race).
+#
+# Fix: restore the pre-d24d0a25 predicate condition_variable handoff -- remove()
+# blocks on m_cv with a per-chunk predicate UNDER m_done_chunks_lock; chunk_done()
+# issues m_cv.notify_all() UNCONDITIONALLY and UNDER the lock. The
+# main_thread::callback([]{work();}) dispatch is kept; m_has_done_chunks is demoted
+# to a callback-dedup flag only (its wait()/notify_all() removed).
+#
+# SCOPE: this eliminates the CPU burn (spin -> quiet CV sleep). It does NOT remove
+# the pre-existing main-thread BLOCK on an in-flight chunk (true of the pre-bug CV
+# version too): a disk-thread-stopped shutdown race becomes a 0%-CPU hang rather
+# than a 100%-CPU hang. It makes NO claim about any observed live stall.
+
+diff --git a/src/data/hash_queue.cc b/src/data/hash_queue.cc
+index 34fac76a..59c166b1 100644
+--- a/src/data/hash_queue.cc
++++ b/src/data/hash_queue.cc
+@@ -83,20 +83,17 @@ HashQueue::remove(HashQueueNode::id_type id) {
+     // The hash chunk was not found, so we need to wait until the hash
+     // check finishes.
+     if (!result) {
+-      while (true) {
+-        {
+-          auto lock = std::scoped_lock(m_done_chunks_lock);
++      auto lock = std::unique_lock(m_done_chunks_lock);
+ 
+-          auto itr = m_done_chunks.find(hash_chunk);
++      // Block (low CPU) until THIS chunk's hash lands. The predicate is
++      // re-checked under the lock on every wakeup, so an unrelated chunk_done()
++      // simply re-blocks us and a notify can never be missed (no lost wakeup,
++      // no busy spin -- unlike the m_has_done_chunks.wait(false) it replaces).
++      m_cv.wait(lock, [this, hash_chunk] {
++        return m_done_chunks.find(hash_chunk) != m_done_chunks.end();
++      });
+ 
+-          if (itr != m_done_chunks.end()) {
+-            m_done_chunks.erase(itr);
+-            break;
+-          }
+-        }
+-
+-        m_has_done_chunks.wait(false);
+-      }
++      m_done_chunks.erase(hash_chunk);
+     }
+ 
+     itr.slot_done()(*hash_chunk->chunk(), NULL);
+@@ -170,13 +167,19 @@ HashQueue::chunk_done(HashChunk* hash_chunk, const HashString& hash_value) {
+   // TODO: Should we use try_emplace and check for duplicates here?
+   m_done_chunks[hash_chunk] = hash_value;
+ 
++  // Wake any remove() blocked on its specific chunk. This MUST stay
++  // UNCONDITIONAL (do NOT move it inside the CAS below): a second chunk_done()
++  // arriving while the edge flag is already true must still release a remove()
++  // waiting on THIS chunk. Issued under m_done_chunks_lock so the map insert is
++  // visible before the wake -> lost-wakeup-safe against remove()'s predicate.
++  m_cv.notify_all();
++
++  // Post work() to the main thread exactly once per empty->non-empty edge so a
++  // burst of completing chunks does not flood the callback queue.
+   bool expected = false;
+ 
+-  if (m_has_done_chunks.compare_exchange_strong(expected, true)) {
++  if (m_has_done_chunks.compare_exchange_strong(expected, true))
+     main_thread::callback([this] { work(); });
+-
+-    m_has_done_chunks.notify_all();
+-  }
+ }
+ 
+ } // namespace torrent
+diff --git a/src/data/hash_queue.h b/src/data/hash_queue.h
+index ba05dbcc..1735f818 100644
+--- a/src/data/hash_queue.h
++++ b/src/data/hash_queue.h
+@@ -58,7 +58,13 @@ public:
+ private:
+   align_cacheline std::mutex m_done_chunks_lock;
+   done_chunks_type           m_done_chunks;
++  std::condition_variable    m_cv;
+ 
++  // Retained ONLY to de-duplicate the work() callback on the empty->non-empty
++  // edge: set via CAS in chunk_done(), cleared in work() when the map drains.
++  // It is NO LONGER a wait/notify channel -- remove() now blocks on m_cv with a
++  // per-chunk predicate under m_done_chunks_lock. Do NOT re-add .wait()/.notify
++  // on this atomic (that conflation was the d24d0a25 lost-wakeup/busy-spin bug).
+   align_cacheline std::atomic<bool> m_has_done_chunks{};
+ };
+ 

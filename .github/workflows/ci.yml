@@ -20,17 +20,18 @@ jobs:
 
   patches-identical:
     # The 3 shared patches are duplicated in build/ (A/B harness) and rtorrentd/
-    # (the product image). Fail if they drift. The 4th (ASAN) patch is rtorrentd-only.
+    # (the product image). Fail if they drift. The ASAN patch is rtorrentd-only; the
+    # hash-queue regression test (build/test-hashqueue-busyspin.patch) is build-only.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - run: |
-          for p in libtorrent-scgi-epollhup-busyloop libtorrent-tracker-id-selfdeadlock rtorrent-d-bitfield-null-deref; do
+          for p in libtorrent-scgi-epollhup-busyloop libtorrent-hash-queue-lostwakeup rtorrent-d-bitfield-null-deref; do
             cmp "build/$p.patch" "rtorrentd/$p.patch" || { echo "patch $p differs between build/ and rtorrentd/"; exit 1; }
           done
 
   build:
-    # The only proof the 4 patches still apply to upstream v0.16.13 (it git-fetches
+    # The only proof the 3 patches still apply to upstream v0.16.15 (it git-fetches
     # the tag and `git apply`s them). amd64-only and no push — native, ~no emulation.
     runs-on: ubuntu-24.04
     steps:

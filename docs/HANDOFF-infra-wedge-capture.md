@@ -1,5 +1,13 @@
 # Infra-agent task list — rtorrent wedge investigation (2026-06-09)
 
+> **SUPERSEDED (2026-06-09T23:17Z):** the live core capture proved the wedge was a **TrackerWorker
+> self-deadlock**, with HashQueue in *no* stack — see `RCA-rtorrent-scgi-main-wedge-2026-06-09.md` §0.
+> The "leading mechanism … MAIN parked in HashQueue::remove" hypothesis below (§B') was **wrong** —
+> the cautionary convergence case. That tracker bug is now fixed upstream (`04469ae8`, v0.16.14), so
+> the local tracker-id patch was dropped at the v0.16.15 bump. NOTE: the HashQueue code *does* carry a
+> separate, real defect — a **busy-spin** (not a low-CPU park), fixed by `libtorrent-hash-queue-lostwakeup.patch`;
+> see `RCA-rtorrent-hashqueue-lost-wakeup-2026-06-27.md`. Do not conflate it with this (resolved) wedge.
+
 Companion to `RCA-rtorrent-scgi-main-wedge-2026-06-09.md`. Engineering analysis is complete;
 everything below is empirical work only the infra side can do. Priority order.
 

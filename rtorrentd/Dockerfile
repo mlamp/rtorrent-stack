@@ -1,22 +1,23 @@
 # Clean, lean rtorrent daemon — just the binary + its runtime libs on distroless.
 #
-#   Build: debian:13-slim (trixie / glibc), compile libtorrent + rtorrent v0.16.13.
+#   Build: debian:13-slim (trixie / glibc), compile libtorrent + rtorrent v0.16.15.
 #   Run:   gcr.io/distroless/cc-debian13:nonroot  (glibc, no shell, no pkg manager, nonroot).
 #
 # The runtime is self-contained: we copy rtorrent's FULL ldd closure into the image and rely
 # on the base only for the glibc loader + libc, so it can't break on what the base ships.
-# v0.16.13 already contains the SCGI EPIPE busy-loop fix (rakshasa 49625ab5e), but it does NOT
-# fix the EPOLLHUP busy-loop: the scgi thread pins 100% CPU when a client closes mid-RPC (the
-# fd is EPOLLERR-only during main-thread processing, and libtorrent's epoll poller ignores
-# EPOLLHUP). We apply libtorrent-scgi-epollhup-busyloop.patch to close that path. See
-# docs/RCA-rtorrent-scgi-epollhup-2026-06-09.md.
+# v0.16.15 already contains the SCGI EPIPE busy-loop fix (rakshasa 49625ab5e) and the tracker-id
+# self-deadlock fix (04469ae8), but it does NOT fix the EPOLLHUP busy-loop (the scgi thread pins
+# 100% CPU when a client closes mid-RPC: the fd is EPOLLERR-only during main-thread processing
+# and libtorrent's epoll poller ignores EPOLLHUP) nor the HashQueue busy-spin (d24d0a25). We
+# apply libtorrent-scgi-epollhup-busyloop.patch and libtorrent-hash-queue-lostwakeup.patch to
+# close those paths. See docs/RCA-rtorrent-scgi-epollhup-2026-06-09.md and the patch headers.
 #
 #   docker build -t rtorrent:dev .
-#   ./release.sh            # multi-arch -> ghcr.io/mlamp/rtorrent:{0.16.13,latest}
+#   ./release.sh            # multi-arch -> ghcr.io/mlamp/rtorrent:{0.16.15,latest}
 
 ARG DEBIAN_VERSION=13
-ARG LIBTORRENT_VERSION=v0.16.13
-ARG RTORRENT_VERSION=v0.16.13
+ARG LIBTORRENT_VERSION=v0.16.15
+ARG RTORRENT_VERSION=v0.16.15
 
 # ───────────────────────── build (glibc, matched to cc-debian13) ─────────────────────────
 FROM debian:${DEBIAN_VERSION}-slim AS build
@@ -40,22 +41,24 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # ---- libtorrent (rakshasa) --------------------------------------------------------------
 # Local fix 1: close the SCGI EPOLLHUP busy-loop in torrent::system::Poll::process().
-# Local fix 2: TrackerWorker self-deadlock — TrackerHttp::update_tracker_id() (called from
-# process_success()/process_failure() with the worker lock already held) re-locked the
-# non-recursive m_mutex via set_tracker_id_safe(), deadlocking the tracker thread whenever a
-# tracker returned a "tracker id" in its announce/scrape response. A mass-start announce burst
-# reliably trips it; main then parks on the same mutex via resume_save_tracker_settings ->
-# Tracker::is_enabled() and the whole daemon wedges at 0% CPU. Proven by live core capture; see
-# docs/RCA-rtorrent-scgi-main-wedge-2026-06-09.md.
+# Local fix 2: HashQueue busy-spin (lost-wakeup), introduced by d24d0a25 and present
+#   v0.16.13..master. HashQueue::remove() (main thread) waits OUT OF LOCK on a global edge
+#   atomic, m_has_done_chunks.wait(false); work() — the only code that clears it — is also
+#   main-thread-only and cannot run while remove() owns the main thread, so once a prior
+#   completed-but-undrained chunk left the flag true, wait(false) returns immediately every
+#   iteration and remove() busy-spins at 100% CPU until its own chunk lands. Restore the
+#   pre-d24d0a25 predicate-condition_variable handoff. See the patch header for full scope.
+# (The v0.16.13 TrackerWorker self-deadlock patch is DROPPED here: fixed upstream by 04469ae8
+#  in v0.16.14, and it no longer applies to v0.16.15. See docs/RCA-rtorrent-scgi-main-wedge.)
 COPY libtorrent-scgi-epollhup-busyloop.patch /tmp/libtorrent-scgi-epollhup-busyloop.patch
-COPY libtorrent-tracker-id-selfdeadlock.patch /tmp/libtorrent-tracker-id-selfdeadlock.patch
+COPY libtorrent-hash-queue-lostwakeup.patch  /tmp/libtorrent-hash-queue-lostwakeup.patch
 WORKDIR /src/libtorrent
 RUN git init -q . \
  && git remote add origin https://github.com/rakshasa/libtorrent.git \
  && git fetch -q --depth 1 origin "${LIBTORRENT_VERSION}" \
  && git checkout -q FETCH_HEAD \
  && git apply -p1 --verbose /tmp/libtorrent-scgi-epollhup-busyloop.patch \
- && git apply -p1 --verbose /tmp/libtorrent-tracker-id-selfdeadlock.patch \
+ && git apply -p1 --verbose /tmp/libtorrent-hash-queue-lostwakeup.patch \
  && autoreconf -vfi \
  && ./configure --enable-aligned \
  && make -j"$(nproc)" CXXFLAGS="${CXXFLAGS}" \

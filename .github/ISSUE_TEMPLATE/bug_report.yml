@@ -13,7 +13,7 @@ body:
     id: image-tag
     attributes:
       label: Image tag / digest
-      placeholder: "ghcr.io/mlamp/rtorrent:0.16.13 (sha256:…)"
+      placeholder: "ghcr.io/mlamp/rtorrent:0.16.15 (sha256:…)"
     validations:
       required: true
   - type: input
