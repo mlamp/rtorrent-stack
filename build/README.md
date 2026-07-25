@@ -1,15 +1,25 @@
 # rtorrent SCGI EPIPE busy-loop — fix + validation
 
 > **Superseded for new deployments:** the clean distroless daemon image in
-> [`../rtorrentd`](../rtorrentd) (`ghcr.io/mlamp/rtorrent`, upstream rtorrent **v0.16.15**
+> [`../rtorrentd`](../rtorrentd) (`ghcr.io/mlamp/rtorrent`, upstream rtorrent **v0.16.18**
 > which already contains this fix) replaces the `rtorrent-rutorrent:0.16.10-scgifix` drop-in
 > described below. This directory remains the from-scratch A/B harness that proved the
 > one-line fix in isolation.
 
-> **Patch set at v0.16.15** (see each patch header for the full RCA): `libtorrent-scgi-epollhup-busyloop`
-> and `rtorrent-d-bitfield-null-deref` are still required and apply cleanly; `libtorrent-hash-queue-lostwakeup`
-> is new (see below); the v0.16.13 `libtorrent-tracker-id-selfdeadlock` patch was **dropped** — fixed
-> upstream by `04469ae8` in v0.16.14.
+> **Patch set at v0.16.18** (see each patch header for the full RCA): `libtorrent-hash-queue-lostwakeup`
+> and `rtorrent-d-bitfield-null-deref` are still required and apply cleanly.
+> `libtorrent-scgi-epollhup-busyloop` was **retired** from the product image — libtorrent `09b150f`
+> ("Removed unused add/remove error-event code") + rtorrent `ea2d22c` deleted the `EPOLLERR`
+> registration the defect needed, so an SCGI fd is now `EPOLL_CTL_DEL`'d (mask 0) while the RPC is
+> processed on the main thread and a bare `EPOLLHUP` can no longer be re-reported. Its file is kept
+> here for the ≤ v0.16.17 A/B (below) and `../rtorrentd/Dockerfile.asan`'s v0.16.13 freeze. The
+> v0.16.13 `libtorrent-tracker-id-selfdeadlock` patch was dropped earlier — fixed upstream by
+> `04469ae8` in v0.16.14.
+
+> **Harness defaults are v0.16.18.** `MODE=hup` only reproduces on ≤ v0.16.17, so pin
+> `LIBTORRENT_REF`/`RTORRENT_REF` to `v0.16.15` for that A/B. Keep the two refs equal: v0.16.18's
+> `configure` requires `libtorrent >= 0.16.18`. Note also that `rtorrent.rc` here leaves the peer
+> port at its default so the same file parses across the v0.16.18 `network.listen.port.*` rename.
 
 Fixes the `rtorrent-tv` defect in
 [`../docs/RCA-rtorrent-tv-scgi-cpu-2026-06-08.md`](../docs/RCA-rtorrent-tv-scgi-cpu-2026-06-08.md):
@@ -105,10 +115,10 @@ rtorrent `v0.16.13` once it is published upstream.
 
 ## HashQueue busy-spin (lost-wakeup) — libtorrent, v0.16.13..master
 
-A second, unrelated libtorrent defect carried in the v0.16.15 patch set
+A second, unrelated libtorrent defect carried in the patch set
 (`libtorrent-hash-queue-lostwakeup.patch`). Introduced by `d24d0a25` ("Removed
 SignalBitfield and replaced it with callbacks"); **no upstream fix on any branch**
-(`src/data/hash_queue.{cc,h}` are byte-identical v0.16.15 ↔ master).
+(`src/data/hash_queue.{cc,h}` are byte-identical v0.16.15 ↔ v0.16.18 ↔ master).
 
 `HashQueue::remove()` (main thread) waits **out of lock** on a **global edge atomic**
 (`m_has_done_chunks.wait(false)`) for its in-flight chunk. `work()` — the only code that
@@ -140,8 +150,8 @@ docker run --rm -v "$PWD:/patches:ro" debian:13-slim bash -euxc '
   apt-get update && apt-get install -y --no-install-recommends \
       build-essential autoconf automake libtool pkg-config git ca-certificates \
       libssl-dev libcurl4-openssl-dev libc-ares-dev zlib1g-dev libcppunit-dev
-  git clone --depth 1 -b v0.16.15 https://github.com/rakshasa/libtorrent.git /src/lt && cd /src/lt
-  autoreconf -vfi && ./configure --enable-aligned && make -j"$(nproc)" CXXFLAGS="-O0 -g"
+  git clone --depth 1 -b v0.16.18 https://github.com/rakshasa/libtorrent.git /src/lt && cd /src/lt
+  autoreconf -vfi && ./configure && make -j"$(nproc)" CXXFLAGS="-O0 -g"
   git apply -p1 --verbose /patches/test-hashqueue-busyspin.patch           # add the regression test
   make -C test -j"$(nproc)" LibTorrent_Test_Data CXXFLAGS="-O0 -g"
   echo "=== RED (unpatched): expect test_remove_busy_spin to FAIL ===";  ./test/LibTorrent_Test_Data || true
@@ -151,5 +161,8 @@ docker run --rm -v "$PWD:/patches:ro" debian:13-slim bash -euxc '
 '
 ```
 
-Observed: RED reports `Waiting-thread CPU consumed: ~2.0s (threshold 0.20s)` and fails;
-GREEN passes all 12 `data` cases (including the existing `test_erase`/`test_erase_stress`).
+Observed at v0.16.18 (2026-07-25): RED reports `Waiting-thread CPU consumed: 1.998387s
+(threshold 0.200000s)` → `Run: 12 Failure total: 1`; GREEN passes all 12 `data` cases (including
+the existing `test_erase`/`test_erase_stress`). Same result as v0.16.15 — the defect is untouched
+upstream. (`--enable-aligned` is gone from the recipe: upstream `1869178` deleted the option in
+v0.16.14, so it only produced an "unrecognized options" warning.)

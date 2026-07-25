@@ -123,10 +123,14 @@ Built in `debian:13-slim` (default `./configure` → `-g -DDEBUG`, thread-identi
 |---|---|---|
 | stock v0.16.15 + test | waiting-thread CPU ≈ **2.0 s** (threshold 0.20 s) | **FAIL (RED)** |
 | + `libtorrent-hash-queue-lostwakeup.patch` | waiting-thread CPU ≈ 0 | **PASS (GREEN)** — all 12 `data` cases |
+| stock **v0.16.18** + test (re-run 2026-07-25) | waiting-thread CPU **1.998387 s** (threshold 0.200000 s) | **FAIL (RED)** |
+| + `libtorrent-hash-queue-lostwakeup.patch` | waiting-thread CPU ≈ 0 | **PASS (GREEN)** — all 12 `data` cases |
 
 The existing `test_erase` / `test_erase_stress` stay green on both (no regression). The full
-production `rtorrentd` image builds end-to-end at v0.16.15 with this patch. Recipe:
-`build/README.md` ("HashQueue busy-spin").
+production `rtorrentd` image builds end-to-end at v0.16.15 and at v0.16.18 with this patch. Recipe:
+`build/README.md` ("HashQueue busy-spin"). The test patch itself needed a one-line context rebase for
+v0.16.18 (upstream moved `chunk_manager.h` under `data/` in `test_hash_queue.cc`); the fix patch
+applies unchanged, since `hash_queue.{cc,h}` are byte-identical v0.16.15 ↔ v0.16.18.
 
 ## Patch set at the v0.16.15 bump (context)
 
@@ -137,6 +141,14 @@ production `rtorrentd` image builds end-to-end at v0.16.15 with this patch. Reci
 - **Kept:** `libtorrent-scgi-epollhup-busyloop.patch` and `rtorrent-d-bitfield-null-deref.patch`
   (both still needed, apply clean; the v0.16.15 `if (!(mask & EPOLLERR)) throw` guard does not trip
   the HUP route, which requires `mask & EPOLLERR`).
+
+### Update at the v0.16.18 bump (2026-07-25)
+
+This patch is **still required** (red→green re-run above). `libtorrent-scgi-epollhup-busyloop.patch`
+was **retired**: libtorrent `09b150f` + rtorrent `ea2d22c` removed the `EPOLLERR` registration the
+defect needed, so an SCGI fd is `EPOLL_CTL_DEL`'d while its RPC runs on the main thread — see
+`docs/RCA-rtorrent-scgi-epollhup-2026-06-09.md`. `rtorrent-d-bitfield-null-deref.patch` is unchanged
+and still required.
 
 ## Upstream
 

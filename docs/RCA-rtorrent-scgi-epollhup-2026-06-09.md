@@ -7,6 +7,21 @@ driven by the Go webui over **direct unix-socket SCGI** (~1 s poll, up to 8 in-f
 graceful FIN closes). Reproduced on both a 1075-torrent and a 215-torrent instance, so it is **not**
 torrent-count dependent.
 
+> **RESOLVED UPSTREAM IN v0.16.18 (2026-07-25) — local patch retired.** libtorrent `09b150f`
+> ("Removed unused add/remove error-event code") deleted `Poll::insert_error`/`remove_error`/`in_error`
+> and the `EPOLLERR` interest bit, and rtorrent `ea2d22c` stopped calling them, so `SCgiTask::open()`
+> now registers `EPOLLIN` only. The `remove_read()` in `SCgiTask::event_read()` therefore takes the
+> poll mask to **0**, and `PollInternal::modify()` issues `EPOLL_CTL_DEL` — Window B below no longer
+> exists as a *poll* state: the fd is out of the epoll set entirely while the main thread processes the
+> RPC, so a bare `EPOLLHUP` cannot be re-reported. (Our guard also keyed on `poll_event->mask & EPOLLERR`,
+> which is unreachable by construction now, i.e. it would apply but be dead code.) Measured with the
+> `build/` harness — 32 workers, 15000-entry multicalls, 30 s sustained flood, `rtorrent-scgi` thread CPU:
+> **v0.16.15 stock** 85% flat during the flood and still 24% five seconds *after* it stopped (FAIL);
+> **v0.16.18 stock, unpatched** 29% flat during (tracking offered load) and 0.0% the instant the flood
+> stopped, with the fd count back to baseline (PASS). The patch file is kept in `rtorrentd/` and `build/`
+> for the ≤ v0.16.17 A/B and the v0.16.13 ASan freeze. Everything below documents the defect as it
+> existed in v0.16.13..v0.16.17.
+
 **This is NOT the EPIPE bug.** rtorrent commit `49625ab5e` ("close SCGI task on EPIPE to stop
 `event_write()` busy-loop"), shipped in v0.16.13, is present and working. This is a **second, distinct
 spin path** that the EPIPE fix structurally cannot reach. See the prior RCA

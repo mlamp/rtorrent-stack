@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Derived from rakshasa/libtorrent @ v0.16.15 (test/data/test_hash_queue.{cc,h}).
+# Derived from rakshasa/libtorrent @ v0.16.18 (test/data/test_hash_queue.{cc,h}).
 # This patch is a derivative work of GPL-licensed sources; see ../LICENSE.
 #
 # Regression test for the HashQueue busy-spin (lost-wakeup) fixed by
@@ -9,7 +9,7 @@
 # Build-only (never shipped in the image). See build/README.md for the red->green recipe.
 
 diff --git a/test/data/test_hash_queue.cc b/test/data/test_hash_queue.cc
-index 8fca2520..8495ee96 100644
+index e91da73..20c198f 100644
 --- a/test/data/test_hash_queue.cc
 +++ b/test/data/test_hash_queue.cc
 @@ -2,8 +2,17 @@
@@ -27,9 +27,9 @@ index 8fca2520..8495ee96 100644
  
 +#include "data/hash_chunk.h"
 +#include "data/hash_check_queue.h"
+ #include "data/chunk_manager.h"
  #include "data/hash_queue.h"
  #include "data/hash_queue_node.h"
- #include "torrent/chunk_manager.h"
 @@ -29,6 +38,15 @@ chunk_done(torrent::ChunkList* chunk_list, done_chunks_type* done_chunks, torren
    chunk_list->release(&handle, torrent::ChunkList::release_default);
  }
@@ -159,7 +159,7 @@ index 8fca2520..8495ee96 100644
  
  // Current code doesn't work well if we remove a hash...
 diff --git a/test/data/test_hash_queue.h b/test/data/test_hash_queue.h
-index 5e2e6060..58124b19 100644
+index 5e2e606..58124b1 100644
 --- a/test/data/test_hash_queue.h
 +++ b/test/data/test_hash_queue.h
 @@ -7,6 +7,7 @@ class test_hash_queue : public TestFixtureWithMainAndDiskThread {

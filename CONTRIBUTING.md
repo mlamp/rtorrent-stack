@@ -7,7 +7,7 @@ few local crash/CPU-spin patches (with RCAs in `docs/`).
 
 ```bash
 cd rtorrentd
-docker build -t rtorrent:dev .     # local amd64 build (git-fetches upstream v0.16.15, applies patches)
+docker build -t rtorrent:dev .     # local amd64 build (git-fetches upstream v0.16.18, applies patches)
 ./release.sh                       # multi-arch -> ghcr.io/mlamp/rtorrent (maintainers)
 ```
 

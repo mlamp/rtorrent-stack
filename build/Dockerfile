@@ -5,15 +5,24 @@
 #   - EPIPE      (v0.16.10 write-window) : MODE=abort
 #   - EPOLLHUP   (v0.16.13 proc-window)  : MODE=hup
 #
-# For the EPOLLHUP A/B the differ is the LIBTORRENT patch (APPLY_HUP_PATCH), both at
-# upstream v0.16.15:
+# For the EPOLLHUP A/B the differ is the LIBTORRENT patch (APPLY_HUP_PATCH). IT ONLY
+# REPRODUCES ON <= v0.16.17: v0.16.18 removed the error-event registration the defect needs
+# (libtorrent 09b150f + rtorrent ea2d22c), so build the A/B pair pinned to v0.16.15:
 #   stock : APPLY_HUP_PATCH=0  (bug present  -> scgi thread pegs a core in MODE=hup)
 #   fixed : APPLY_HUP_PATCH=1  (bug repaired -> scgi thread stays idle)
 #
-#   docker build -t rtorrent-scgi:stock --build-arg APPLY_HUP_PATCH=0 -f build/Dockerfile build
-#   docker build -t rtorrent-scgi:fixed --build-arg APPLY_HUP_PATCH=1 -f build/Dockerfile build
+#   docker build -t rtorrent-scgi:stock --build-arg APPLY_HUP_PATCH=0 \
+#     --build-arg LIBTORRENT_REF=v0.16.15 --build-arg RTORRENT_REF=v0.16.15 -f build/Dockerfile build
+#   docker build -t rtorrent-scgi:fixed --build-arg APPLY_HUP_PATCH=1 \
+#     --build-arg LIBTORRENT_REF=v0.16.15 --build-arg RTORRENT_REF=v0.16.15 -f build/Dockerfile build
 #   docker run --rm -e MODE=hup rtorrent-scgi:stock   # expect FAIL
 #   docker run --rm -e MODE=hup rtorrent-scgi:fixed   # expect PASS
+#
+# At the default refs (v0.16.18) MODE=hup PASSes with APPLY_HUP_PATCH=0 — that is the
+# measurement that retired the patch from rtorrentd/. Measured (32 workers, 15000-entry
+# multicalls, 30s sustained flood; scgi-thread CPU):
+#   v0.16.15 stock : 85% flat during, 24% still burning 5s AFTER the flood stopped -> FAIL
+#   v0.16.18 stock : 29% flat during, 0.0% the moment the flood stopped            -> PASS
 #
 # The HashQueue busy-spin (d24d0a25) is validated by the cppunit unit test, NOT this SCGI
 # repro; APPLY_HASHQUEUE_PATCH carries the fix. See build/README.md for the red->green recipe.
@@ -36,14 +45,15 @@ ENV PKG_CONFIG_PATH=/usr/local/lib/pkgconfig
 ENV LD_LIBRARY_PATH=/usr/local/lib
 
 # ---- libtorrent (the EPOLLHUP fix + HashQueue lost-wakeup fix live here) ----
-# APPLY_HUP_PATCH toggles the EPOLLHUP busy-loop fix; APPLY_HASHQUEUE_PATCH toggles the
-# HashQueue busy-spin fix (d24d0a25; v0.16.13..master). The HashQueue defect is exercised by
-# the cppunit unit test rather than this SCGI repro harness — see build/test-hashqueue-busyspin.patch
-# and the red->green recipe in build/README.md.
+# APPLY_HUP_PATCH toggles the EPOLLHUP busy-loop fix (only meaningful at <= v0.16.17; it still
+# applies at v0.16.18 but is dead code there); APPLY_HASHQUEUE_PATCH toggles the HashQueue
+# busy-spin fix (d24d0a25; v0.16.13..v0.16.18 and master — still no upstream fix). The HashQueue
+# defect is exercised by the cppunit unit test rather than this SCGI repro harness — see
+# build/test-hashqueue-busyspin.patch and the red->green recipe in build/README.md.
 # (The v0.16.13 tracker-id self-deadlock toggle is DROPPED: fixed upstream by 04469ae8 in
 #  v0.16.14, no longer applies to v0.16.15. See docs/RCA-rtorrent-scgi-main-wedge-2026-06-09.md.)
 ARG LIBTORRENT_REPO=https://github.com/rakshasa/libtorrent.git
-ARG LIBTORRENT_REF=v0.16.15
+ARG LIBTORRENT_REF=v0.16.18
 ARG APPLY_HUP_PATCH=0
 ARG APPLY_HASHQUEUE_PATCH=0
 COPY libtorrent-scgi-epollhup-busyloop.patch /tmp/scgi-hup.patch
@@ -60,16 +70,17 @@ RUN git init -q . \
         echo ">> applying HashQueue lost-wakeup patch"; git apply -p1 --verbose /tmp/hash-queue.patch; \
       else echo ">> stock libtorrent (no HashQueue patch)"; fi \
  && autoreconf -vfi \
- && ./configure --enable-aligned \
+ && ./configure \
  && make -j"$(nproc)" CXXFLAGS="${CXXFLAGS}" \
  && make install
 
-# ---- rtorrent (upstream v0.16.15 for both; EPIPE fix 49625ab5e is in here) --
+# ---- rtorrent (keep RTORRENT_REF == LIBTORRENT_REF: v0.16.18 configure requires
+#      libtorrent >= 0.16.18. The EPIPE fix 49625ab5e is in every ref used here) --
 # d.bitfield NULL-deref A/B: APPLY_BITFIELD_PATCH=0 stock (SEGV when details view
 # requests d.bitfield on a closed/unallocated torrent); =1 applies the empty() guard.
-# See docs/RCA-rtorrent-d-bitfield-null-deref-2026-06-09.md.
+# Still unfixed upstream at v0.16.18. See docs/RCA-rtorrent-d-bitfield-null-deref-2026-06-09.md.
 ARG RTORRENT_REPO=https://github.com/rakshasa/rtorrent.git
-ARG RTORRENT_REF=v0.16.15
+ARG RTORRENT_REF=v0.16.18
 ARG APPLY_BITFIELD_PATCH=0
 COPY rtorrent-d-bitfield-null-deref.patch /tmp/d-bitfield.patch
 WORKDIR /usr/local/src/rtorrent

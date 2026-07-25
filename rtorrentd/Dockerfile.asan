@@ -2,10 +2,11 @@
 # live large instance to capture the real heap-error stack behind the rtorrent-main
 # GPF (the inert sandbox can't reproduce it; it needs real torrent activity).
 #
-# Identical to Dockerfile (same v0.16.13 source, same EPOLLHUP patch, same prod
-# rtorrent.rc, same entrypoint, same nonroot uid 65532) EXCEPT: built -O0 -g3
-# -fsanitize=address and kept on debian (NOT distroless) so the ASan runtime
-# resolves. ASan reports go to stderr -> `docker logs`.
+# Mirrors Dockerfile's shape (same prod rtorrent.rc, same entrypoint, same nonroot uid
+# 65532) EXCEPT: it is a DEBUG FREEZE on v0.16.13 + the EPOLLHUP patch (which the product
+# image dropped at v0.16.18 — see Dockerfile), and it is built -O0 -g3 -fsanitize=address
+# and kept on debian (NOT distroless) so the ASan runtime resolves. ASan reports go to
+# stderr -> `docker logs`.
 #
 # RUN IT LIKE PRODUCTION: swap only the image tag in the large instance's compose
 # service, KEEP all existing mounts (session/downloads/run socket + your rtorrent.rc
@@ -66,6 +67,19 @@ RUN git init -q . \
  && install -d -o 65532 -g 65532 /run/rtorrent /session /downloads
 
 COPY rtorrent.rc /etc/rtorrent/rtorrent.rc
+# The shared prod rtorrent.rc targets v0.16.18, which renamed the listen-port commands
+# (rtorrent 2947cdf) and introduced the handshake_*/stream_* encryption modes (5d350f0).
+# This freeze is v0.16.13, where those spellings do not exist and an unknown command aborts
+# startup — map them back to the pre-0.16.18 names. Drop this when the freeze is bumped.
+RUN set -eu; \
+    sed -i -e 's/^network\.listen\.port\.range\.set/network.port_range.set/' \
+           -e 's/^network\.listen\.port\.random\.set/network.port_random.set/' \
+           -e 's/^protocol\.encryption\.set *= *handshake_allow,stream_allow$/protocol.encryption.set = allow_incoming,try_outgoing,enable_retry/' \
+           /etc/rtorrent/rtorrent.rc; \
+    grep -q '^network\.port_range\.set'   /etc/rtorrent/rtorrent.rc; \
+    grep -q '^network\.port_random\.set'  /etc/rtorrent/rtorrent.rc; \
+    grep -q '^protocol\.encryption\.set = allow_incoming' /etc/rtorrent/rtorrent.rc; \
+    ! grep -q 'network\.listen\.port' /etc/rtorrent/rtorrent.rc
 # Report to a FILE on a mounted volume, NOT stderr: rtorrent in daemon mode (-n)
 # closes its stderr, so any ASan report written to fd 2 is dropped (docker logs
 # stays empty). log_path=/session/asan -> /session/asan.<pid> on the mounted

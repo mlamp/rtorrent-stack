@@ -19,8 +19,10 @@ jobs:
           failure-threshold: error
 
   patches-identical:
-    # The 3 shared patches are duplicated in build/ (A/B harness) and rtorrentd/
-    # (the product image). Fail if they drift. The ASAN patch is rtorrentd-only; the
+    # The 3 patches are duplicated in build/ (A/B harness) and rtorrentd/. Fail if they
+    # drift. Only 2 of them are applied by the product image at v0.16.18 — the EPOLLHUP one
+    # is retired there (upstream 09b150f) and kept solely for the harness's <= v0.16.17 A/B
+    # and rtorrentd/Dockerfile.asan's v0.16.13 freeze. The ASAN patch is rtorrentd-only; the
     # hash-queue regression test (build/test-hashqueue-busyspin.patch) is build-only.
     runs-on: ubuntu-24.04
     steps:
@@ -31,7 +33,7 @@ jobs:
           done
 
   build:
-    # The only proof the 3 patches still apply to upstream v0.16.15 (it git-fetches
+    # The only proof the 2 applied patches still apply to upstream v0.16.18 (it git-fetches
     # the tag and `git apply`s them). amd64-only and no push — native, ~no emulation.
     runs-on: ubuntu-24.04
     steps:

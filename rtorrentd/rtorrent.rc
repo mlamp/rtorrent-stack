@@ -26,9 +26,14 @@ network.xmlrpc.size_limit.set = 67108864
 # ── networking ───────────────────────────────────────────────────────────────
 # Single fixed peer port so it matches the image's EXPOSE 6881 and the documented
 # `-p 6881:6881` mapping. Widen this (e.g. 6881-6889) only if you also publish the range.
-network.port_range.set  = 6881-6881
-network.port_random.set = no
-protocol.encryption.set = allow_incoming,try_outgoing,enable_retry
+# NOTE: v0.16.18 renamed these — network.port_range/network.port_random no longer exist
+# (rtorrent 2947cdf); an rc using the old names aborts startup with "Command … does not exist".
+network.listen.port.range.set  = 6881-6881
+network.listen.port.random.set = no
+# v0.16.18 encryption modes (rtorrent 5d350f0): handshake_{deny,allow,prefer,require} +
+# stream_{…}. The legacy allow_incoming,try_outgoing,enable_retry still parses but maps to
+# exactly this and logs "Obsolete encryption options used".
+protocol.encryption.set = handshake_allow,stream_allow
 
 # DHT / PEX — on by default for public swarms. For a private / *arr-only tracker
 # setup, set: dht.mode.set = disable | protocol.pex.set = no | trackers.use_udp.set = no

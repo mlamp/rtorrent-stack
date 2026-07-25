@@ -13,8 +13,10 @@ directory.default.set = /tmp/rt/dl/
 dht.mode.set = disable
 protocol.pex.set = no
 trackers.use_udp.set = no
-network.port_range.set = 6890-6890
-network.port_random.set = no
+# The peer port is deliberately left at its default: this rc has to parse on every ref the
+# harness can be pointed at, and v0.16.18 renamed network.port_range/network.port_random to
+# network.listen.port.range/…random (rtorrent 2947cdf) — either spelling aborts startup on
+# the other side of that rename. No inbound peers are involved in the repro anyway.
 
 # The unix SCGI socket the harness talks to (same transport as production:
 # nginx -> unix:/var/run/rtorrent/scgi.socket -> rtorrent).

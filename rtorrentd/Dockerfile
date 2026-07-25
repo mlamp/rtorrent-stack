@@ -1,23 +1,22 @@
 # Clean, lean rtorrent daemon — just the binary + its runtime libs on distroless.
 #
-#   Build: debian:13-slim (trixie / glibc), compile libtorrent + rtorrent v0.16.15.
+#   Build: debian:13-slim (trixie / glibc), compile libtorrent + rtorrent v0.16.18.
 #   Run:   gcr.io/distroless/cc-debian13:nonroot  (glibc, no shell, no pkg manager, nonroot).
 #
 # The runtime is self-contained: we copy rtorrent's FULL ldd closure into the image and rely
 # on the base only for the glibc loader + libc, so it can't break on what the base ships.
-# v0.16.15 already contains the SCGI EPIPE busy-loop fix (rakshasa 49625ab5e) and the tracker-id
-# self-deadlock fix (04469ae8), but it does NOT fix the EPOLLHUP busy-loop (the scgi thread pins
-# 100% CPU when a client closes mid-RPC: the fd is EPOLLERR-only during main-thread processing
-# and libtorrent's epoll poller ignores EPOLLHUP) nor the HashQueue busy-spin (d24d0a25). We
-# apply libtorrent-scgi-epollhup-busyloop.patch and libtorrent-hash-queue-lostwakeup.patch to
-# close those paths. See docs/RCA-rtorrent-scgi-epollhup-2026-06-09.md and the patch headers.
+# v0.16.18 already contains the SCGI EPIPE busy-loop fix (rakshasa 49625ab5e), the tracker-id
+# self-deadlock fix (04469ae8) and — new in v0.16.18 — the removal of the error-event
+# registration that made the EPOLLHUP busy-loop reachable at all (see below). It still does NOT
+# fix the HashQueue busy-spin (d24d0a25) or the d.bitfield NULL deref, so two local patches
+# remain: libtorrent-hash-queue-lostwakeup.patch and rtorrent-d-bitfield-null-deref.patch.
 #
 #   docker build -t rtorrent:dev .
-#   ./release.sh            # multi-arch -> ghcr.io/mlamp/rtorrent:{0.16.15,latest}
+#   ./release.sh            # multi-arch -> ghcr.io/mlamp/rtorrent:{0.16.18,latest}
 
 ARG DEBIAN_VERSION=13
-ARG LIBTORRENT_VERSION=v0.16.15
-ARG RTORRENT_VERSION=v0.16.15
+ARG LIBTORRENT_VERSION=v0.16.18
+ARG RTORRENT_VERSION=v0.16.18
 
 # ───────────────────────── build (glibc, matched to cc-debian13) ─────────────────────────
 FROM debian:${DEBIAN_VERSION}-slim AS build
@@ -40,27 +39,38 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
  && rm -rf /var/lib/apt/lists/*
 
 # ---- libtorrent (rakshasa) --------------------------------------------------------------
-# Local fix 1: close the SCGI EPOLLHUP busy-loop in torrent::system::Poll::process().
-# Local fix 2: HashQueue busy-spin (lost-wakeup), introduced by d24d0a25 and present
-#   v0.16.13..master. HashQueue::remove() (main thread) waits OUT OF LOCK on a global edge
-#   atomic, m_has_done_chunks.wait(false); work() — the only code that clears it — is also
+# Local fix: HashQueue busy-spin (lost-wakeup), introduced by d24d0a25 and present
+#   v0.16.13..master (still unfixed in v0.16.18 — hash_queue.{cc,h} are byte-identical to
+#   v0.16.15). HashQueue::remove() (main thread) waits OUT OF LOCK on a global edge atomic,
+#   m_has_done_chunks.wait(false); work() — the only code that clears it — is also
 #   main-thread-only and cannot run while remove() owns the main thread, so once a prior
 #   completed-but-undrained chunk left the flag true, wait(false) returns immediately every
 #   iteration and remove() busy-spins at 100% CPU until its own chunk lands. Restore the
 #   pre-d24d0a25 predicate-condition_variable handoff. See the patch header for full scope.
-# (The v0.16.13 TrackerWorker self-deadlock patch is DROPPED here: fixed upstream by 04469ae8
-#  in v0.16.14, and it no longer applies to v0.16.15. See docs/RCA-rtorrent-scgi-main-wedge.)
-COPY libtorrent-scgi-epollhup-busyloop.patch /tmp/libtorrent-scgi-epollhup-busyloop.patch
+#
+# (1) The v0.16.13 TrackerWorker self-deadlock patch was DROPPED at v0.16.15: fixed upstream by
+#     04469ae8 in v0.16.14. See docs/RCA-rtorrent-scgi-main-wedge-2026-06-09.md.
+# (2) libtorrent-scgi-epollhup-busyloop.patch is DROPPED at v0.16.18: upstream 09b150f
+#     ("Removed unused add/remove error-event code") deleted Poll::insert_error/remove_error and
+#     rtorrent ea2d22c stopped calling them, so SCgiTask::open() now registers EPOLLIN only. Its
+#     remove_read() before main-thread processing therefore takes the mask to 0, which makes
+#     PollInternal::modify() issue EPOLL_CTL_DEL — the fd leaves the epoll set entirely for the
+#     duration of the RPC, so a bare EPOLLHUP can no longer be re-reported into the
+#     matches-no-branch window (Window B) that spun the scgi thread. Our guard also keyed on
+#     `poll_event->mask & EPOLLERR`, which is now unreachable by construction, i.e. the patch
+#     would apply but be dead code. Verified: build/ harness, stock v0.16.18, MODE=hup -> PASS.
+#     See docs/RCA-rtorrent-scgi-epollhup-2026-06-09.md.
+# (3) ./configure takes no flags: --enable-aligned was deleted upstream by 1869178 (v0.16.14),
+#     so since v0.16.15 it only produced an "unrecognized options" warning.
 COPY libtorrent-hash-queue-lostwakeup.patch  /tmp/libtorrent-hash-queue-lostwakeup.patch
 WORKDIR /src/libtorrent
 RUN git init -q . \
  && git remote add origin https://github.com/rakshasa/libtorrent.git \
  && git fetch -q --depth 1 origin "${LIBTORRENT_VERSION}" \
  && git checkout -q FETCH_HEAD \
- && git apply -p1 --verbose /tmp/libtorrent-scgi-epollhup-busyloop.patch \
  && git apply -p1 --verbose /tmp/libtorrent-hash-queue-lostwakeup.patch \
  && autoreconf -vfi \
- && ./configure --enable-aligned \
+ && ./configure \
  && make -j"$(nproc)" CXXFLAGS="${CXXFLAGS}" \
  && make install \
  && ldconfig
@@ -68,7 +78,8 @@ RUN git init -q . \
 # ---- rtorrent (no ncurses; bundled tinyxml2 xmlrpc) -------------------------------------
 # Local fix: guard d.bitfield against an unallocated (closed/cache-evicted) bitfield;
 # upstream 0.16.13 dropped the empty() guard 0.16.10 had -> NULL deref / SEGV when the
-# details view requests d.bitfield on a closed torrent. See
+# details view requests d.bitfield on a closed torrent. Still unfixed in v0.16.18
+# (command_download.cc's d.bitfield lambda is unchanged). See
 # docs/RCA-rtorrent-d-bitfield-null-deref-2026-06-09.md.
 COPY rtorrent-d-bitfield-null-deref.patch /tmp/rtorrent-d-bitfield-null-deref.patch
 WORKDIR /src/rtorrent
