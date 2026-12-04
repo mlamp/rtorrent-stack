@@ -1,22 +1,23 @@
 # Clean, lean rtorrent daemon — just the binary + its runtime libs on distroless.
 #
-#   Build: debian:13-slim (trixie / glibc), compile libtorrent + rtorrent v0.16.18.
+#   Build: debian:13-slim (trixie / glibc), compile libtorrent + rtorrent v0.16.29.
 #   Run:   gcr.io/distroless/cc-debian13:nonroot  (glibc, no shell, no pkg manager, nonroot).
 #
 # The runtime is self-contained: we copy rtorrent's FULL ldd closure into the image and rely
 # on the base only for the glibc loader + libc, so it can't break on what the base ships.
-# v0.16.18 already contains the SCGI EPIPE busy-loop fix (rakshasa 49625ab5e), the tracker-id
-# self-deadlock fix (04469ae8) and — new in v0.16.18 — the removal of the error-event
-# registration that made the EPOLLHUP busy-loop reachable at all (see below). It still does NOT
-# fix the HashQueue busy-spin (d24d0a25) or the d.bitfield NULL deref, so two local patches
-# remain: libtorrent-hash-queue-lostwakeup.patch and rtorrent-d-bitfield-null-deref.patch.
+# v0.16.29 already contains the SCGI EPIPE busy-loop fix (rakshasa 49625ab5e), the tracker-id
+# self-deadlock fix (04469ae8) and — since v0.16.18 — the removal of the error-event
+# registration that made the EPOLLHUP busy-loop reachable at all, and — since v0.16.15 — the
+# libtorrent Bitfield::end() fix that retires our d.bitfield NULL-deref patch (see below). It
+# still does NOT fix the HashQueue busy-spin (d24d0a25), so one local patch remains:
+# libtorrent-hash-queue-lostwakeup.patch.
 #
 #   docker build -t rtorrent:dev .
-#   ./release.sh            # multi-arch -> ghcr.io/mlamp/rtorrent:{0.16.18,latest}
+#   ./release.sh            # multi-arch -> ghcr.io/mlamp/rtorrent:{0.16.29,latest}
 
 ARG DEBIAN_VERSION=13
-ARG LIBTORRENT_VERSION=v0.16.18
-ARG RTORRENT_VERSION=v0.16.18
+ARG LIBTORRENT_VERSION=v0.16.29
+ARG RTORRENT_VERSION=v0.16.29
 
 # ───────────────────────── build (glibc, matched to cc-debian13) ─────────────────────────
 FROM debian:${DEBIAN_VERSION}-slim AS build
@@ -40,10 +41,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # ---- libtorrent (rakshasa) --------------------------------------------------------------
 # Local fix: HashQueue busy-spin (lost-wakeup), introduced by d24d0a25 and present
-#   v0.16.13..master (still unfixed in v0.16.18 — hash_queue.{cc,h} are byte-identical to
-#   v0.16.15). HashQueue::remove() (main thread) waits OUT OF LOCK on a global edge atomic,
-#   m_has_done_chunks.wait(false); work() — the only code that clears it — is also
-#   main-thread-only and cannot run while remove() owns the main thread, so once a prior
+#   v0.16.13..master (still unfixed in v0.16.29 — the only hash_queue.{cc,h} change since
+#   v0.16.15 is the logging macro, 24aef59f/e3c2c044). HashQueue::remove() (main thread)
+#   waits OUT OF LOCK on a global edge atomic, m_has_done_chunks.wait(false); work() — the
+#   only code that clears it — is also main-thread-only and cannot run while remove() owns the main thread, so once a prior
 #   completed-but-undrained chunk left the flag true, wait(false) returns immediately every
 #   iteration and remove() busy-spins at 100% CPU until its own chunk lands. Restore the
 #   pre-d24d0a25 predicate-condition_variable handoff. See the patch header for full scope.
@@ -62,6 +63,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 #     See docs/RCA-rtorrent-scgi-epollhup-2026-06-09.md.
 # (3) ./configure takes no flags: --enable-aligned was deleted upstream by 1869178 (v0.16.14),
 #     so since v0.16.15 it only produced an "unrecognized options" warning.
+# (4) rtorrent-d-bitfield-null-deref.patch is DROPPED at v0.16.29: libtorrent eef3258f
+#     ("empty Bitfield must have begin() == end()", tidied by 9ce6e2ca, both in v0.16.15) made
+#     Bitfield::end() return begin() when the data is unallocated, so d.bitfield on a closed
+#     torrent iterates an empty range and returns "" — exactly what our rtorrent-side guard
+#     returned. Verified with the build/ harness: stock v0.16.13 SEGVs on d.bitfield of an
+#     unallocated bitfield; stock v0.16.29 answers "" and stays up. The patch file stays in
+#     build/ for the <= v0.16.14 A/B. See docs/RCA-rtorrent-d-bitfield-null-deref-2026-06-09.md.
 COPY libtorrent-hash-queue-lostwakeup.patch  /tmp/libtorrent-hash-queue-lostwakeup.patch
 WORKDIR /src/libtorrent
 RUN git init -q . \
@@ -76,18 +84,12 @@ RUN git init -q . \
  && ldconfig
 
 # ---- rtorrent (no ncurses; bundled tinyxml2 xmlrpc) -------------------------------------
-# Local fix: guard d.bitfield against an unallocated (closed/cache-evicted) bitfield;
-# upstream 0.16.13 dropped the empty() guard 0.16.10 had -> NULL deref / SEGV when the
-# details view requests d.bitfield on a closed torrent. Still unfixed in v0.16.18
-# (command_download.cc's d.bitfield lambda is unchanged). See
-# docs/RCA-rtorrent-d-bitfield-null-deref-2026-06-09.md.
-COPY rtorrent-d-bitfield-null-deref.patch /tmp/rtorrent-d-bitfield-null-deref.patch
+# Stock upstream: no local rtorrent patch since v0.16.29 (d.bitfield guard retired, see (4)).
 WORKDIR /src/rtorrent
 RUN git init -q . \
  && git remote add origin https://github.com/rakshasa/rtorrent.git \
  && git fetch -q --depth 1 origin "${RTORRENT_VERSION}" \
  && git checkout -q FETCH_HEAD \
- && git apply -p1 --verbose /tmp/rtorrent-d-bitfield-null-deref.patch \
  && autoreconf -vfi \
  && ./configure --with-xmlrpc-tinyxml2 --without-ncurses \
  && make -j"$(nproc)" CXXFLAGS="${CXXFLAGS}" \

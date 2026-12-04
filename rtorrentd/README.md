@@ -9,22 +9,27 @@ Image: **`ghcr.io/mlamp/rtorrent`**
 
 ## What's inside
 
-- **rtorrent + libtorrent v0.16.18** (upstream `rakshasa`), built on `debian:13-slim` (glibc),
-  `--without-ncurses`. v0.16.18 already contains the SCGI EPIPE busy-loop fix (`49625ab5e`), the
-  TrackerWorker self-deadlock fix (`04469ae8`, landed v0.16.14) and the error-event removal that
-  retires our EPOLLHUP patch (see below), so none of those needs a local patch.
-- **Local patches** applied at build time (see `Dockerfile`):
+- **rtorrent + libtorrent v0.16.29** (upstream `rakshasa`), built on `debian:13-slim` (glibc),
+  `--without-ncurses`. v0.16.29 already contains the SCGI EPIPE busy-loop fix (`49625ab5e`), the
+  TrackerWorker self-deadlock fix (`04469ae8`, landed v0.16.14), the empty-`Bitfield` fix that
+  retires our `d.bitfield` patch (`eef3258f`, landed v0.16.15) and the error-event removal that
+  retires our EPOLLHUP patch (landed v0.16.18), so none of those needs a local patch.
+- **Local patch** applied at build time (see `Dockerfile`):
   - `libtorrent-hash-queue-lostwakeup.patch` — fix a **HashQueue busy-spin** (lost-wakeup) present
-    v0.16.13..v0.16.18 and master (introduced by `d24d0a25`, still no upstream fix — `hash_queue.{cc,h}`
-    are byte-identical v0.16.15 ↔ v0.16.18): `HashQueue::remove()` waits out of
+    v0.16.13..v0.16.29 and master (introduced by `d24d0a25`, still no upstream fix — the only
+    `hash_queue.{cc,h}` change since v0.16.15 is the logging macro): `HashQueue::remove()` waits out of
     lock on a global edge atomic, so once a prior completed-but-undrained chunk leaves the flag set,
     it busy-spins at 100% CPU until its own in-flight chunk lands. Restores the pre-`d24d0a25`
     predicate-`condition_variable` handoff. RCA: `docs/RCA-rtorrent-hashqueue-lost-wakeup-2026-06-27.md`.
-    Re-proven red→green against v0.16.18 (`build/test-hashqueue-busyspin.patch`: unpatched
-    waiting-thread CPU 2.00 s vs a 0.20 s threshold → FAIL; patched → all 12 `data` cases OK).
-  - `rtorrent-d-bitfield-null-deref.patch` — guard `d.bitfield` against an unallocated bitfield
-    (closed/cache-evicted torrent) → SEGV. Still unfixed at v0.16.18. RCA:
-    `docs/RCA-rtorrent-d-bitfield-null-deref-2026-06-09.md`.
+    Re-proven red→green against v0.16.29 (`build/test-hashqueue-busyspin.patch`: unpatched
+    waiting-thread CPU 1.86 s vs a 0.20 s threshold → FAIL; patched → all 22 `data` cases OK).
+- **Retired at v0.16.29**: `rtorrent-d-bitfield-null-deref.patch`. libtorrent `eef3258f` ("empty
+  Bitfield must have begin() == end()", tidied by `9ce6e2ca`, both in v0.16.15) made an unallocated
+  bitfield's `end()` equal `begin()`, so `d.bitfield` on a closed torrent iterates an empty range and
+  returns `""`, the same value our guard returned. Measured with the `build/` harness (open → close
+  a torrent, then `d.bitfield`): stock v0.16.13 SEGVs; stock v0.16.29 answers `""` and stays up. The
+  patch file stays in `build/` for the ≤ v0.16.14 A/B. RCA:
+  `docs/RCA-rtorrent-d-bitfield-null-deref-2026-06-09.md`.
 - **Retired at v0.16.18**: `libtorrent-scgi-epollhup-busyloop.patch`. libtorrent `09b150f` removed
   `Poll::insert_error`/`remove_error` and rtorrent `ea2d22c` stopped calling them, so `SCgiTask`
   registers `EPOLLIN` only; its `remove_read()` before main-thread processing now takes the poll
@@ -76,12 +81,41 @@ import=…`). Mount your own over it to customize. Defaults:
 
 ```bash
 docker build -t rtorrent:dev .     # local (amd64)
-./release.sh                       # multi-arch -> ghcr.io/mlamp/rtorrent:{0.16.18,latest}
-./release.sh 0.16.19               # newer rtorrent version (also bump the Dockerfile ARGs)
+./release.sh                       # multi-arch -> ghcr.io/mlamp/rtorrent:{0.16.29,latest}
+./release.sh 0.16.30               # newer rtorrent version (also bump the Dockerfile ARGs)
 ```
 
 > Do not point `release.sh` at ≤ v0.16.17 from this tree: the baked `rtorrent.rc` uses the
 > v0.16.18 command spellings and older binaries abort on an unknown command.
+
+## Upgrading from an image ≤ 0.16.28 — check your `log.add_output` lines
+
+**If you mount your own `/etc/rtorrent/rtorrent.rc`, edit it before pulling 0.16.29.** v0.16.29
+replaced the cascading severity log groups with three non-cascading ones (libtorrent `e14e0783`,
+rtorrent `7ee4b147`), and an unknown group name aborts startup:
+`Error in option file: …: invalid option name : enum:11 name:'info'`.
+
+| Removed (≤ v0.16.28) | Closest at v0.16.29 |
+|---|---|
+| `critical`, `error`, `warn` | `errors` |
+| `notice`, `info` | `events`, plus `errors` (the new groups do not cascade) |
+| `debug` | `debug_trace` (high-volume subgroups such as `tracker_debug` stay separate) |
+| `storage`, `storage_{critical,error,warn,notice,info}` | `storage_errors`, `storage_events` (or `storage_debug`) |
+| `torrent_{critical,error,warn,notice,info}` | `torrent_events` (or `torrent_debug`) |
+
+Upstream re-sorted the messages into the new groups, so these are the closest equivalents rather
+than one-to-one renames. Add both `errors` and `events` to an output to get what `info` used to
+give. The baked config does not log, so it needs no change.
+
+Other v0.16.29 behaviour worth knowing:
+
+- An SCGI request now has a 60 s deadline from the moment its body is read, covering
+  main-thread processing and the reply write (rtorrent `af6d8a10`).
+- `network.xmlrpc.size_limit.set` may not exceed the SCGI content limit, now 64 MiB (rtorrent
+  `16bfaf26`, `3caa3111`); the 67108864 used here is exactly at the limit.
+- Session files are written mode 0600 (rtorrent `a5c39566`); `session.umask.set` is new.
+- `load.*` of a non-session `.torrent` now discards embedded `libtorrent_resume` progress unless
+  loaded with the new `load.*_edited` commands (rtorrent `28f31eab`). Session restore is unaffected.
 
 ## Upgrading from an image ≤ 0.16.17 — check your `rtorrent.rc`
 

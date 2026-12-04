@@ -9,8 +9,8 @@ section). The full GPLv2 text is in this image at
 
 The complete corresponding source is:
 
-  * libtorrent  — https://github.com/rakshasa/libtorrent  tag v0.16.18
-  * rtorrent    — https://github.com/rakshasa/rtorrent    tag v0.16.18
+  * libtorrent  — https://github.com/rakshasa/libtorrent  tag v0.16.29
+  * rtorrent    — https://github.com/rakshasa/rtorrent    tag v0.16.29
 
 plus the local patches applied at build time, which are included in this image at
 /usr/share/licenses/rtorrent/*.patch and in the packaging repository at
