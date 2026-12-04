@@ -88,34 +88,52 @@ docker build -t rtorrent:dev .     # local (amd64)
 > Do not point `release.sh` at ≤ v0.16.17 from this tree: the baked `rtorrent.rc` uses the
 > v0.16.18 command spellings and older binaries abort on an unknown command.
 
-## Upgrading from an image ≤ 0.16.28 — check your `log.add_output` lines
+## Upgrading from an image ≤ 0.16.18 — check your `log.add_output` lines
 
-**If you mount your own `/etc/rtorrent/rtorrent.rc`, edit it before pulling 0.16.29.** v0.16.29
-replaced the cascading severity log groups with three non-cascading ones (libtorrent `e14e0783`,
-rtorrent `7ee4b147`), and an unknown group name aborts startup:
+**If you mount your own `/etc/rtorrent/rtorrent.rc`, edit it before pulling 0.16.29.** Upstream
+v0.16.26 replaced the cascading severity log groups with non-cascading ones (libtorrent
+`e14e0783`, `e3c2c044`, `8f042ad6`; rtorrent `7ee4b147`). An unknown group name aborts startup:
 `Error in option file: …: invalid option name : enum:11 name:'info'`.
 
-| Removed (≤ v0.16.28) | Closest at v0.16.29 |
+| Removed (≤ v0.16.25) | Closest at v0.16.26+ |
 |---|---|
 | `critical`, `error`, `warn` | `errors` |
-| `notice`, `info` | `events`, plus `errors` (the new groups do not cascade) |
-| `debug` | `debug_trace` (high-volume subgroups such as `tracker_debug` stay separate) |
+| `notice`, `info` | `errors` + `events` + `torrent_events` + `storage_errors` (see below) |
+| `debug` | the `info` set above + `debug_trace` |
 | `storage`, `storage_{critical,error,warn,notice,info}` | `storage_errors`, `storage_events` (or `storage_debug`) |
 | `torrent_{critical,error,warn,notice,info}` | `torrent_events` (or `torrent_debug`) |
 
+The old `info` group inherited the torrent and storage severity messages. The new groups do not
+cascade, and some of those messages now go only to the subgroups. For example, failed torrent
+opens and low-disk closures go only to `torrent_events`. To keep roughly what `info` used to log:
+
+```
+log.add_output = "errors",         "main"
+log.add_output = "events",         "main"
+log.add_output = "torrent_events", "main"
+log.add_output = "storage_errors", "main"
+```
+
 Upstream re-sorted the messages into the new groups, so these are the closest equivalents rather
-than one-to-one renames. Add both `errors` and `events` to an output to get what `info` used to
-give. The baked config does not log, so it needs no change.
+than one-to-one renames. The tracker subgroups (`tracker_events`, `tracker_requests`,
+`tracker_dump`) are unchanged. The full list is in libtorrent's
+`src/torrent/utils/option_strings.cc`. The baked config does not log, so it needs no change.
 
-Other v0.16.29 behaviour worth knowing:
+Other changes between v0.16.18 and v0.16.29 worth knowing:
 
-- An SCGI request now has a 60 s deadline from the moment its body is read, covering
-  main-thread processing and the reply write (rtorrent `af6d8a10`).
+- An SCGI request has a 60 s deadline (rtorrent `af6d8a10`). The timer starts when the connection
+  opens and restarts once the full body is read. A slow upload can time out before processing
+  starts. After the body is read, the timer covers main-thread processing and the reply write.
 - `network.xmlrpc.size_limit.set` may not exceed the SCGI content limit, now 64 MiB (rtorrent
   `16bfaf26`, `3caa3111`); the 67108864 used here is exactly at the limit.
-- Session files are written mode 0600 (rtorrent `a5c39566`); `session.umask.set` is new.
+- Session files are written with `O_NOFOLLOW`, mode `0666 & ~session.umask`, and `0600` by default
+  (rtorrent `a5c39566`, `d316b21c`). Set `session.umask.set` if another uid must read the session
+  directory.
 - `load.*` of a non-session `.torrent` now discards embedded `libtorrent_resume` progress unless
   loaded with the new `load.*_edited` commands (rtorrent `28f31eab`). Session restore is unaffected.
+- Unchanged since ≤ v0.16.18, but easy to miss: `network.max_open_files.set` and
+  `network.http.max_total_connections.set` only log a deprecation message. Use
+  `system.sockets.files.min_alloc.set` and `system.sockets.http.min_alloc.set` instead.
 
 ## Upgrading from an image ≤ 0.16.17 — check your `rtorrent.rc`
 
