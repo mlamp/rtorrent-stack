@@ -19,22 +19,23 @@ jobs:
           failure-threshold: error
 
   patches-identical:
-    # The 3 patches are duplicated in build/ (A/B harness) and rtorrentd/. Fail if they
-    # drift. Only 2 of them are applied by the product image at v0.16.18 — the EPOLLHUP one
-    # is retired there (upstream 09b150f) and kept solely for the harness's <= v0.16.17 A/B
-    # and rtorrentd/Dockerfile.asan's v0.16.13 freeze. The ASAN patch is rtorrentd-only; the
-    # hash-queue regression test (build/test-hashqueue-busyspin.patch) is build-only.
+    # 2 patches are duplicated in build/ (A/B harness) and rtorrentd/. Fail if they drift.
+    # Only the hash-queue one is applied by the product image at v0.16.29 — the EPOLLHUP one
+    # is retired there (upstream 09b150f) and kept for the harness's <= v0.16.17 A/B and
+    # rtorrentd/Dockerfile.asan's v0.16.13 freeze. Build-only: the retired d.bitfield patch
+    # (upstream eef3258f, v0.16.15; kept for the <= v0.16.14 A/B) and the hash-queue
+    # regression test (test-hashqueue-busyspin.patch). The ASAN patch is rtorrentd-only.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - run: |
-          for p in libtorrent-scgi-epollhup-busyloop libtorrent-hash-queue-lostwakeup rtorrent-d-bitfield-null-deref; do
+          for p in libtorrent-scgi-epollhup-busyloop libtorrent-hash-queue-lostwakeup; do
             cmp "build/$p.patch" "rtorrentd/$p.patch" || { echo "patch $p differs between build/ and rtorrentd/"; exit 1; }
           done
 
   build:
-    # The only proof the 2 applied patches still apply to upstream v0.16.18 (it git-fetches
-    # the tag and `git apply`s them). amd64-only and no push — native, ~no emulation.
+    # The only proof the applied patch still applies to upstream v0.16.29 (it git-fetches
+    # the tag and `git apply`s it). amd64-only and no push — native, ~no emulation.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7

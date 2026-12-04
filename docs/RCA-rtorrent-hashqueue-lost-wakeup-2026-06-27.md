@@ -125,6 +125,8 @@ Built in `debian:13-slim` (default `./configure` → `-g -DDEBUG`, thread-identi
 | + `libtorrent-hash-queue-lostwakeup.patch` | waiting-thread CPU ≈ 0 | **PASS (GREEN)** — all 12 `data` cases |
 | stock **v0.16.18** + test (re-run 2026-07-25) | waiting-thread CPU **1.998387 s** (threshold 0.200000 s) | **FAIL (RED)** |
 | + `libtorrent-hash-queue-lostwakeup.patch` | waiting-thread CPU ≈ 0 | **PASS (GREEN)** — all 12 `data` cases |
+| stock **v0.16.29** + test (re-run 2026-12-04) | waiting-thread CPU **1.862816 s** (threshold 0.200000 s) | **FAIL (RED)** — `Run: 22 Failure total: 1` |
+| + `libtorrent-hash-queue-lostwakeup.patch` | waiting-thread CPU ≈ 0 | **PASS (GREEN)** — all 22 `data` cases |
 
 The existing `test_erase` / `test_erase_stress` stay green on both (no regression). The full
 production `rtorrentd` image builds end-to-end at v0.16.15 and at v0.16.18 with this patch. Recipe:
@@ -149,6 +151,19 @@ was **retired**: libtorrent `09b150f` + rtorrent `ea2d22c` removed the `EPOLLERR
 defect needed, so an SCGI fd is `EPOLL_CTL_DEL`'d while its RPC runs on the main thread — see
 `docs/RCA-rtorrent-scgi-epollhup-2026-06-09.md`. `rtorrent-d-bitfield-null-deref.patch` is unchanged
 and still required.
+
+### Update at the v0.16.29 bump (2026-12-04)
+
+This patch is **still required** (red→green re-run above). The only `hash_queue.{cc,h}` change
+v0.16.18 → v0.16.29 is the logging macro (`24aef59f`, `e3c2c044`); `remove()` still waits on
+`m_has_done_chunks.wait(false)` out of lock. The fix and the test patch both apply unchanged.
+`rtorrent-d-bitfield-null-deref.patch` was **retired**: the note above that it was "still required"
+at v0.16.18 was wrong — libtorrent `eef3258f` (v0.16.15) had already made an unallocated
+`Bitfield`'s `end()` equal `begin()`. See `docs/RCA-rtorrent-d-bitfield-null-deref-2026-06-09.md`.
+Possibly related to the field symptom in issue #5 (closed torrents left with `d.hashing != 0`):
+rtorrent `f8c5b428` (v0.16.29) stops `d.close` from dropping a download that waits for its hash
+check out of the hash queue, which had left it closed with `d.state=1`. That is a different defect
+from this lost-wakeup and does not replace the patch.
 
 ## Upstream
 

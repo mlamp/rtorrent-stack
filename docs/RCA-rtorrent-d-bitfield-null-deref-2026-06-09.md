@@ -12,6 +12,19 @@ is in **rtorrent**. **Not** present in v0.16.10 — this is a **regression** int
 `rtorrent-d-bitfield-null-deref.patch` (applied in `rtorrentd/Dockerfile`; A/B toggle
 `APPLY_BITFIELD_PATCH` in `build/Dockerfile`).
 
+> **RESOLVED UPSTREAM IN libtorrent v0.16.15 (2026-06-18) — local patch retired at the v0.16.29
+> bump (2026-12-04).** libtorrent `eef3258f` ("Support bitfield: empty Bitfield must have begin() ==
+> end()", tidied by `9ce6e2ca`) changed `Bitfield::end()` to return `m_data.get()` when `m_data` is
+> null, so the `[nullptr, nullptr + size_bytes())` range in §2 below no longer exists: an unallocated
+> bitfield iterates as empty and stock `d.bitfield` returns `""`, the same value our rtorrent-side
+> guard returned. The rtorrent lambda itself is still unguarded, so the fix lives entirely in
+> libtorrent. Measured with the `build/` harness (load a torrent, `d.open`, `d.close`, then
+> `d.bitfield` over SCGI): **stock v0.16.13** SEGVs (`Caught Segmentation fault`, exit 134);
+> **stock v0.16.29** answers `""` for every torrent and stays up, identical to the patched build.
+> The v0.16.15 and v0.16.18 bumps missed this because they only checked the rtorrent lambda. The patch
+> file is kept in `build/` for the ≤ v0.16.14 A/B. Everything below documents the defect as it existed
+> in v0.16.13..v0.16.14.
+
 **This is NOT the EPIPE spin, the EPOLLHUP spin, or the XML-RPC multicall GPF.** Those are 100%-CPU
 busy-loops / heap corruption on *write/poll* paths. This is a clean **read of address `0x0`** on the
 *command-evaluation* path. It is also **deterministic and single-threaded** — there is no race and no

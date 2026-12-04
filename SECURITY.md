@@ -24,6 +24,7 @@ will rebase onto fixed upstream releases.
 ## Patches
 
 The local patches are GPL-2.0-or-later derivative works with SPDX headers and RCA write-ups
-in `docs/`. They fix daemon CPU-spin / crash bugs (currently: HashQueue lost-wakeup busy-spin,
-`d.bitfield` NULL-deref — the SCGI EPOLLHUP busy-loop patch was retired once upstream v0.16.18
-removed the code path it guarded); they do not alter rtorrent's security posture.
+in `docs/`. They fix daemon CPU-spin / crash bugs (currently: the HashQueue lost-wakeup
+busy-spin. Retired once upstream fixed them: the SCGI EPOLLHUP busy-loop at v0.16.18, and the
+`d.bitfield` NULL-deref at v0.16.29, fixed in libtorrent v0.16.15); they do not alter
+rtorrent's security posture.
