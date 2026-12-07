@@ -52,16 +52,23 @@ jobs:
           git merge-base --is-ancestor "${GITHUB_SHA}" refs/remotes/origin/main \
             || { echo "::error::${GITHUB_SHA} (tag ${GITHUB_REF_NAME}) is not on main"; exit 1; }
 
-      # The tag must be new: only a confirmed "not found" passes. If it is already in
+      # The tag must be new: only a 404 for exactly this tag's manifest passes. If it is already in
       # ghcr (e.g. from before releases were attested), cut a new packaging tag (X.Y.Z-N).
       # The merge job checks again right before it writes the tag.
       - name: Refuse to overwrite a published tag
         run: |
-          if out="$(docker buildx imagetools inspect "${IMAGE}:${GITHUB_REF_NAME}" 2>&1)"; then
-            echo "::error::${IMAGE}:${GITHUB_REF_NAME} already exists; cut a new packaging tag"; exit 1
-          fi
-          grep -qiE '(^|[^a-z])not found|manifest unknown' <<< "${out}" \
-            || { echo "::error::cannot tell whether ${IMAGE}:${GITHUB_REF_NAME} exists: ${out}"; exit 1; }
+          repo="${IMAGE#ghcr.io/}"
+          token="$(curl -fsS "https://ghcr.io/token?scope=repository:${repo}:pull" | jq -er .token)" \
+            || { echo "::error::cannot get a ghcr pull token"; exit 1; }
+          code="$(curl -sS -o /dev/null -w '%{http_code}' --head \
+            -H "Authorization: Bearer ${token}" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+            "https://ghcr.io/v2/${repo}/manifests/${GITHUB_REF_NAME}")" || code=unreachable
+          case "${code}" in
+            404) ;;
+            200) echo "::error::${IMAGE}:${GITHUB_REF_NAME} already exists; cut a new packaging tag"; exit 1 ;;
+            *) echo "::error::cannot tell whether ${IMAGE}:${GITHUB_REF_NAME} exists (HTTP ${code})"; exit 1 ;;
+          esac
 
   build-amd64:
     needs: check
@@ -152,11 +159,18 @@ jobs:
             [[ "${d}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad per-arch digest: ${d}"; exit 1; }
           done
           # Again here: a re-run of the build jobs skips the check job.
-          if out="$(docker buildx imagetools inspect "${IMAGE}:${GITHUB_REF_NAME}" 2>&1)"; then
-            echo "::error::${IMAGE}:${GITHUB_REF_NAME} already exists; cut a new packaging tag"; exit 1
-          fi
-          grep -qiE '(^|[^a-z])not found|manifest unknown' <<< "${out}" \
-            || { echo "::error::cannot tell whether ${IMAGE}:${GITHUB_REF_NAME} exists: ${out}"; exit 1; }
+          repo="${IMAGE#ghcr.io/}"
+          token="$(curl -fsS "https://ghcr.io/token?scope=repository:${repo}:pull" | jq -er .token)" \
+            || { echo "::error::cannot get a ghcr pull token"; exit 1; }
+          code="$(curl -sS -o /dev/null -w '%{http_code}' --head \
+            -H "Authorization: Bearer ${token}" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+            "https://ghcr.io/v2/${repo}/manifests/${GITHUB_REF_NAME}")" || code=unreachable
+          case "${code}" in
+            404) ;;
+            200) echo "::error::${IMAGE}:${GITHUB_REF_NAME} already exists; cut a new packaging tag"; exit 1 ;;
+            *) echo "::error::cannot tell whether ${IMAGE}:${GITHUB_REF_NAME} exists (HTTP ${code})"; exit 1 ;;
+          esac
           docker buildx imagetools create --metadata-file "${RUNNER_TEMP}/merge.json" \
             -t "${IMAGE}:${GITHUB_REF_NAME}" -t "${IMAGE}:latest" \
             "${IMAGE}@${AMD64}" "${IMAGE}@${ARM64}"
