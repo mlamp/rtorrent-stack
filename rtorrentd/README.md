@@ -90,13 +90,19 @@ docker build -t rtorrent:dev .     # local (amd64)
 builds amd64 and arm64 natively, pushes `ghcr.io/mlamp/rtorrent:<tag>` and `:latest`
 after the `release` environment is approved, and signs a build provenance attestation
 for the pushed index. Images are published only by that workflow; deployments reject an
-image without its attestation. Check one with:
+image without its attestation. Check one: resolve the commit and check it is on `main`
+first, then verify the attestation for that exact digest, tag and commit:
 
 ```bash
-gh attestation verify "oci://ghcr.io/mlamp/rtorrent@<index digest>" \
+t=<tag>
+git fetch --tags origin main
+commit=$(git rev-parse --verify "refs/tags/${t}^{commit}")
+git merge-base --is-ancestor "$commit" refs/remotes/origin/main && echo "on main"
+digest=$(docker buildx imagetools inspect "ghcr.io/mlamp/rtorrent:${t}" --format '{{json .Manifest}}' | jq -r .digest)
+gh attestation verify "oci://ghcr.io/mlamp/rtorrent@${digest}" \
   --repo mlamp/rtorrent-stack \
-  --cert-identity "https://github.com/mlamp/rtorrent-stack/.github/workflows/release.yml@refs/tags/<tag>" \
-  --source-ref refs/tags/<tag> --source-digest "$(git rev-parse '<tag>^{commit}')" \
+  --cert-identity "https://github.com/mlamp/rtorrent-stack/.github/workflows/release.yml@refs/tags/${t}" \
+  --source-ref "refs/tags/${t}" --source-digest "$commit" --signer-digest "$commit" \
   --deny-self-hosted-runners
 ```
 

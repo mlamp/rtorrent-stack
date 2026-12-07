@@ -49,17 +49,19 @@ jobs:
 
       - name: Check the tagged commit is on main
         run: |
-          git merge-base --is-ancestor "${GITHUB_SHA}" origin/main \
+          git merge-base --is-ancestor "${GITHUB_SHA}" refs/remotes/origin/main \
             || { echo "::error::${GITHUB_SHA} (tag ${GITHUB_REF_NAME}) is not on main"; exit 1; }
 
-      # The tag must be new. If it is already in ghcr (e.g. from before releases were
-      # attested), cut a new packaging tag (X.Y.Z-N) instead.
+      # The tag must be new: only a confirmed "not found" passes. If it is already in
+      # ghcr (e.g. from before releases were attested), cut a new packaging tag (X.Y.Z-N).
+      # The merge job checks again right before it writes the tag.
       - name: Refuse to overwrite a published tag
         run: |
-          if docker buildx imagetools inspect "${IMAGE}:${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            echo "::error::${IMAGE}:${GITHUB_REF_NAME} already exists; cut a new packaging tag"
-            exit 1
+          if out="$(docker buildx imagetools inspect "${IMAGE}:${GITHUB_REF_NAME}" 2>&1)"; then
+            echo "::error::${IMAGE}:${GITHUB_REF_NAME} already exists; cut a new packaging tag"; exit 1
           fi
+          grep -qiE '(^|[^a-z])not found|manifest unknown' <<< "${out}" \
+            || { echo "::error::cannot tell whether ${IMAGE}:${GITHUB_REF_NAME} exists: ${out}"; exit 1; }
 
   build-amd64:
     needs: check
@@ -134,6 +136,7 @@ jobs:
     outputs:
       digest: ${{ steps.merge.outputs.digest }}
     steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -148,10 +151,16 @@ jobs:
           for d in "${AMD64}" "${ARM64}"; do
             [[ "${d}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad per-arch digest: ${d}"; exit 1; }
           done
+          # Again here: a re-run of the build jobs skips the check job.
+          if out="$(docker buildx imagetools inspect "${IMAGE}:${GITHUB_REF_NAME}" 2>&1)"; then
+            echo "::error::${IMAGE}:${GITHUB_REF_NAME} already exists; cut a new packaging tag"; exit 1
+          fi
+          grep -qiE '(^|[^a-z])not found|manifest unknown' <<< "${out}" \
+            || { echo "::error::cannot tell whether ${IMAGE}:${GITHUB_REF_NAME} exists: ${out}"; exit 1; }
           docker buildx imagetools create --metadata-file "${RUNNER_TEMP}/merge.json" \
             -t "${IMAGE}:${GITHUB_REF_NAME}" -t "${IMAGE}:latest" \
             "${IMAGE}@${AMD64}" "${IMAGE}@${ARM64}"
-          digest="$(jq -r '."containerimage.digest"' "${RUNNER_TEMP}/merge.json")"
+          digest="$(jq -r '."containerimage.descriptor".digest // empty' "${RUNNER_TEMP}/merge.json")"
           [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no index digest from imagetools create"; exit 1; }
           echo "${IMAGE}:${GITHUB_REF_NAME} = ${digest} (amd64 ${AMD64}, arm64 ${ARM64})"
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"

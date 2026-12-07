@@ -30,7 +30,7 @@ git fetch --quiet --tags "${REMOTE}" main
 git rev-parse -q --verify "refs/tags/${VERSION}" >/dev/null && { echo "✗ git tag ${VERSION} already exists" >&2; exit 1; }
 [[ -z "$(git status --porcelain)" ]] || { echo "✗ working tree dirty — commit first" >&2; exit 1; }
 # The Release workflow refuses a tag on a commit that is not on main.
-git merge-base --is-ancestor HEAD "${REMOTE}/main" \
+git merge-base --is-ancestor HEAD "refs/remotes/${REMOTE}/main" \
   || { echo "✗ HEAD is not on ${REMOTE}/main — merge first" >&2; exit 1; }
 
 git tag -a "${VERSION}" -m "rtorrent ${VERSION}"
