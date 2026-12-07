@@ -81,11 +81,34 @@ import=…`). Mount your own over it to customize. Defaults:
 
 ```bash
 docker build -t rtorrent:dev .     # local (amd64)
-./release.sh                       # multi-arch -> ghcr.io/mlamp/rtorrent:{0.16.29,latest}
-./release.sh 0.16.30               # newer rtorrent version (also bump the Dockerfile ARGs)
+./release.sh                       # tag 0.16.29 and push it; Actions builds + publishes
+./release.sh 0.16.29-1             # rebuild the same upstream version under a new tag
+./release.sh 0.16.30               # newer rtorrent version (bump the Dockerfile ARGs first)
 ```
 
-> Do not point `release.sh` at ≤ v0.16.17 from this tree: the baked `rtorrent.rc` uses the
+`release.sh` only pushes the tag. The [Release workflow](../.github/workflows/release.yml)
+builds amd64 and arm64 natively, pushes `ghcr.io/mlamp/rtorrent:<tag>` and `:latest`
+after the `release` environment is approved, and signs a build provenance attestation
+for the pushed index. Images are published only by that workflow; deployments reject an
+image without its attestation. Check one as a single block: it stops at the first failed
+step, so `gh` only runs for a commit on `main`.
+
+```bash
+( set -euo pipefail
+  t=<tag>
+  git fetch --tags origin main
+  commit=$(git rev-parse --verify "refs/tags/${t}^{commit}")
+  git merge-base --is-ancestor "$commit" refs/remotes/origin/main
+  digest=$(docker buildx imagetools inspect "ghcr.io/mlamp/rtorrent:${t}" --format '{{json .Manifest}}' | jq -er .digest)
+  gh attestation verify "oci://ghcr.io/mlamp/rtorrent@${digest}" \
+    --repo mlamp/rtorrent-stack \
+    --cert-identity "https://github.com/mlamp/rtorrent-stack/.github/workflows/release.yml@refs/tags/${t}" \
+    --source-ref "refs/tags/${t}" --source-digest "$commit" --signer-digest "$commit" \
+    --deny-self-hosted-runners
+  echo "verified: ${t} ${digest} from ${commit} on main" )
+```
+
+> Do not tag ≤ v0.16.17 from this tree: the baked `rtorrent.rc` uses the
 > v0.16.18 command spellings and older binaries abort on an unknown command.
 
 ## Upgrading from an image ≤ 0.16.18 — check your `log.add_output` lines

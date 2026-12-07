@@ -8,7 +8,7 @@ few local crash/CPU-spin patches (with RCAs in `docs/`).
 ```bash
 cd rtorrentd
 docker build -t rtorrent:dev .     # local amd64 build (git-fetches upstream v0.16.29, applies patches)
-./release.sh                       # multi-arch -> ghcr.io/mlamp/rtorrent (maintainers)
+./release.sh                       # maintainers: push a release tag; Actions publishes ghcr.io/mlamp/rtorrent
 ```
 
 The from-scratch A/B validation harness lives in `build/` (`build/validate.sh`,
